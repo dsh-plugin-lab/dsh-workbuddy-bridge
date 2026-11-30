@@ -25,9 +25,9 @@
  */
 
 import { execFile } from 'node:child_process'
-import { accessSync, constants, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants, readdirSync, realpathSync, statSync } from 'node:fs'
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { WorkBuddySignedOutReasonCode } from '../shared/paths.ts'
 
 /** The four states a desktop auth document can be read as. */
@@ -83,6 +83,70 @@ const WINDOWS_LOCAL_PROGRAM_SUFFIX: Readonly<Record<WorkBuddyElectronProduct, re
     cn: ['Programs', 'WorkBuddy', 'WorkBuddy.exe'],
     ai: ['Programs', 'WorkBuddyAI', 'WorkBuddyAI.exe'],
   }
+
+/**
+ * The directory a staged Windows install keeps its per-version runtimes in.
+ *
+ * WorkBuddy 5.12 replaced the single-binary layout with a staged one: the
+ * documented path now holds a small activation launcher, and each installed
+ * version's runtime lives under `<root>\versions\<version>\` (verified against
+ * CN 5.12.1, where `<root>\WorkBuddy.exe` is 544 KB and the runtime beside it
+ * is 195 MB). The launcher only prints activation lines and never runs `-e`,
+ * so the key helper must spawn the staged runtime instead.
+ */
+const WINDOWS_STAGED_DIRECTORY = 'versions'
+
+/** The runtime filename inside a staged version directory, keyed by product. */
+const WINDOWS_STAGED_APP_FILENAME: Readonly<Record<WorkBuddyElectronProduct, string>> = {
+  cn: 'WorkBuddy-app.exe',
+  ai: 'WorkBuddyAI-app.exe',
+}
+
+/**
+ * The newest usable runtime of a staged Windows install, or `undefined`.
+ *
+ * Version directory names are compared numerically so `5.12.10` outranks
+ * `5.12.9`; an unparsable name is skipped rather than guessed at. Choosing the
+ * newest matters because an upgrade leaves the previous version directory
+ * behind, and an older runtime may predate the staged layout entirely.
+ */
+function stagedWindowsRuntime(
+  root: string,
+  product: WorkBuddyElectronProduct,
+): string | undefined {
+  const stagedRoot = join(root, WINDOWS_STAGED_DIRECTORY)
+  let names: string[]
+  try {
+    names = readdirSync(stagedRoot)
+  } catch {
+    // No staged layout: an installation that predates 5.12.
+    return undefined
+  }
+  const ranked = names
+    .map((name) => ({
+      name,
+      segments: name.split('.').map((part) => Number.parseInt(part, 10)),
+    }))
+    .filter(
+      ({ segments }) => segments.length > 0 && segments.every((segment) => Number.isFinite(segment)),
+    )
+    .sort((left, right) => compareVersionSegments(right.segments, left.segments))
+  for (const { name } of ranked) {
+    const candidate = join(stagedRoot, name, WINDOWS_STAGED_APP_FILENAME[product])
+    if (isExecutable(candidate)) return candidate
+  }
+  return undefined
+}
+
+/** Compare dotted version segments numerically, padding the shorter side with 0. */
+function compareVersionSegments(left: readonly number[], right: readonly number[]): number {
+  const length = Math.max(left.length, right.length)
+  for (let index = 0; index < length; index += 1) {
+    const difference = (left[index] ?? 0) - (right[index] ?? 0)
+    if (difference !== 0) return difference
+  }
+  return 0
+}
 
 /**
  * The Electron binary one discovery strategy expects at its default location, or
@@ -1002,7 +1066,15 @@ export function workBuddyDiscoveryTools(): WorkBuddyDiscoveryTools {
     }
     // The default path is the ordinary case and costs one stat; discovery is
     // reserved for the installations the default misses.
-    if (this.defaultPath !== undefined && isExecutable(this.defaultPath)) return this.defaultPath
+    if (this.defaultPath !== undefined && isExecutable(this.defaultPath)) {
+      // An install at the documented location can still be staged (5.12+),
+      // where that path is the launcher and the runtime sits under `versions/`.
+      const staged =
+        this.discovery === 'windows-workbuddy'
+          ? stagedWindowsRuntime(dirname(this.defaultPath), this.product)
+          : undefined
+      return staged ?? this.defaultPath
+    }
     // A previously discovered path is re-checked rather than trusted: the app
     // may have been moved or removed since, and a stale path must not win.
     if (this.discoveredPath !== undefined) {
@@ -1171,7 +1243,12 @@ export function workBuddyDiscoveryTools(): WorkBuddyDiscoveryTools {
       }
       const seen = new Map<string, string>()
       for (const root of roots) {
-        const electronPath = join(root, WINDOWS_ELECTRON_FILENAME[this.product])
+        // A staged install (5.12+) keeps the launcher at the documented path
+        // and the runtime under `versions/`; prefer the runtime, because the
+        // launcher does not execute `-e`.
+        const electronPath =
+          stagedWindowsRuntime(root, this.product) ??
+          join(root, WINDOWS_ELECTRON_FILENAME[this.product])
         if (!isExecutable(electronPath)) continue
         let identity: string
         try {
