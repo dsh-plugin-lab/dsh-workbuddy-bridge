@@ -40,6 +40,20 @@ export const WORKBUDDY_ELECTRON_BIN_ENV = 'WORKBUDDY_ELECTRON_BIN'
 const MACOS_ELECTRON_PATH = '/Applications/WorkBuddy.app/Contents/MacOS/Electron'
 
 /**
+ * Platform-default Electron binary on Linux, confirmed on CN WorkBuddy 5.11.8
+ * (the official deb; issue #51).
+ *
+ * The deb installs the runtime at this one fixed path — `dpkg -L workbuddy`,
+ * the `.desktop` `Exec=` line and the `/usr/bin` alternatives chain agree on
+ * it — so like macOS this is a constant and there is nothing to search. It must
+ * never be resolved through `PATH`: a user launcher wrapper (`/usr/local/bin/
+ * workbuddy`, common on Crostini where the app needs extra graphics flags)
+ * shadows the real binary and would inject app flags into the helper's `-e`
+ * invocation.
+ */
+const LINUX_ELECTRON_PATH = '/opt/WorkBuddy/workbuddy'
+
+/**
  * The Windows install locations probed in order, confirmed on WorkBuddy 5.6.2.
  *
  * The app ships the Electron runtime as `WorkBuddy.exe` beside its `resources/`
@@ -165,6 +179,7 @@ export function defaultWorkBuddyElectronPath(
   product: WorkBuddyElectronProduct = 'cn',
 ): string | undefined {
   if (discovery === 'macos-workbuddy' && process.platform === 'darwin') return MACOS_ELECTRON_PATH
+  if (discovery === 'linux-workbuddy' && process.platform === 'linux') return LINUX_ELECTRON_PATH
   if (discovery === 'windows-workbuddy' && process.platform === 'win32') {
     const localAppData = process.env['LOCALAPPDATA']?.trim()
     if (localAppData !== undefined && localAppData !== '') {
@@ -462,26 +477,43 @@ export type WorkBuddyKeyPayloadSource = () => Promise<string>
  * `none` is the safe default: a provider that has not been told which product
  * it serves must not reach for another product's app.
  *
- * The two `*-workbuddy` kinds name a **platform strategy** — both verified live
- * against WorkBuddy 5.6.2, both only ever looking for the CN app — and each
+ * The three `*-workbuddy` kinds name a **platform strategy** — each verified
+ * live against a real install, each only ever looking for the CN app — and each
  * refuses when the running platform is not its own:
  * `macos-workbuddy` resolves the platform default and then Spotlight;
  * `windows-workbuddy` resolves the platform default and then the Uninstall
- * registry key.
+ * registry key;
+ * `linux-workbuddy` resolves the platform default only — the deb layout is one
+ * fixed path, so there is nothing to search.
  */
-export type WorkBuddyElectronDiscovery = 'none' | 'macos-workbuddy' | 'windows-workbuddy'
+export type WorkBuddyElectronDiscovery =
+  'none' | 'macos-workbuddy' | 'windows-workbuddy' | 'linux-workbuddy'
 
 /**
  * The strategy the CN app may use on this platform.
  *
- * Both macOS and Windows have a verified WorkBuddy 5.6.2 layout; anything else
- * gets `none`, which reads as "not configured" rather than "we searched and
- * failed". Lives here — beside the strategies it chooses between — so the plugin
- * host and the CLI cannot drift apart on it, which they did once already.
+ * macOS, Windows and Linux each have a verified install layout (5.6.2, 5.6.2
+ * and 5.11.8 respectively); anything else gets `none`, which reads as "not
+ * configured" rather than "we searched and failed". Lives here — beside the
+ * strategies it chooses between — so the plugin host and the CLI cannot drift
+ * apart on it, which they did once already.
  */
 export function cnAppDiscovery(): WorkBuddyElectronDiscovery {
-  if (process.platform === 'darwin') return 'macos-workbuddy'
-  if (process.platform === 'win32') return 'windows-workbuddy'
+  return cnAppDiscoveryFor(process.platform)
+}
+
+/**
+ * {@link cnAppDiscovery} as a pure function of the platform.
+ *
+ * Exported for tests: the platform is a parameter here, so the whole mapping is
+ * decidable on any machine — a test does not need to *be* on Linux to assert
+ * what Linux answers (`vi.stubEnv` cannot stub `process.platform` on the
+ * current Node/vitest combination).
+ */
+export function cnAppDiscoveryFor(platform: NodeJS.Platform): WorkBuddyElectronDiscovery {
+  if (platform === 'darwin') return 'macos-workbuddy'
+  if (platform === 'win32') return 'windows-workbuddy'
+  if (platform === 'linux') return 'linux-workbuddy'
   return 'none'
 }
 
@@ -1082,7 +1114,9 @@ export function workBuddyDiscoveryTools(): WorkBuddyDiscoveryTools {
     const found =
       this.discovery === 'windows-workbuddy'
         ? await this.discoverWindowsApp()
-        : await this.discoverMacosApp()
+        : this.discovery === 'linux-workbuddy'
+          ? await this.discoverLinuxApp()
+          : await this.discoverMacosApp()
     this.discoveredPath = found
     return found
   }
@@ -1205,6 +1239,28 @@ export function workBuddyDiscoveryTools(): WorkBuddyDiscoveryTools {
       clearTimeout(timer)
       controller.abort()
     }
+  }
+
+  /**
+   * Prove the fixed deb layout's binary is usable, then return it.
+   *
+   * There is no search: the official deb installs the runtime at
+   * {@link LINUX_ELECTRON_PATH} — one absolute path, verified on CN 5.11.8 —
+   * and resolving the name through `PATH` is explicitly wrong (a user wrapper
+   * on `/usr/local/bin` would shadow the real binary and break the `-e`
+   * invocation). What remains is the same decidable exclusion the other
+   * strategies apply: an installed-but-removed binary is "not found", never
+   * "not configured" — the strategy was chosen because Linux had a verified
+   * layout, so a missing file is a finding, not a premise.
+   */
+  private async discoverLinuxApp(): Promise<string> {
+    if (isExecutable(LINUX_ELECTRON_PATH)) return LINUX_ELECTRON_PATH
+    throw new WorkBuddyElectronPathError(
+      'electron-binary-not-found',
+      `no WorkBuddy application was found at ${LINUX_ELECTRON_PATH};` +
+        ` if WorkBuddy is installed elsewhere, set ${WORKBUDDY_ELECTRON_BIN_ENV}` +
+        ` to the app's Electron binary`,
+    )
   }
 
   /**

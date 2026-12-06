@@ -22,6 +22,8 @@
 - electron-discovery.spec.ts
 - electron-reason-code.spec.ts
 - host-heartbeat.spec.ts
+- linux-discovery.spec.ts —— #51：Linux 上凭据文件半边早已支持（XDG），发现这半边补上 deb 固定路径
+  `/opt/WorkBuddy/workbuddy`（不走 PATH）；平台→策略映射经纯函数全平台可断言
 - locales.spec.ts —— 词条键必须有人读：删掉一个 UI 元素时它的词条会**静默留下**（键集是闭合联合，只挡住反向错误）
 - loopback.spec.ts
 - model-visibility.spec.ts

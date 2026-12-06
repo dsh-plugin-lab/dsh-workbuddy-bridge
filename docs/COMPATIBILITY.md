@@ -15,6 +15,7 @@
 |---|---|
 | macOS | 直接支持（读 App 自己的凭据文件） |
 | Windows | 依次探测 Local 与 Roaming AppData（实测可用） |
+| Linux | 凭据走 XDG 目录；Electron 固定取 deb 安装的 `/opt/WorkBuddy/workbuddy`（实测 5.11.8，**不走 PATH**——包装器会遮蔽真二进制），不在时按未找到处理 |
 | WSL | 优先读挂载的 Windows 用户目录 |
 
 找不到时用 `WORKBUDDY_AUTH_FILE`（国际版 `WORKBUDDY_AI_AUTH_FILE`）指定实际文件。
