@@ -34,6 +34,8 @@
   （`resolveModelInfo` 与 `resolveCallConfig` 必须给出同一个值）
 - redlines.spec.ts —— 红线总集：平台契约（槽的 kind / 设置命名空间）、插件页样式档位（字号 / 行高 / 描边 / token）、文档里的宿主版本提示
 - shim.spec.ts
+- staged-runtime.spec.ts —— WorkBuddy 5.12 起的 Windows 分阶段布局：发现必须选 `versions\<版本>\` 下的
+  真运行时，不 spawn 根目录只剩的启动器（判据断言「实际 spawn 了哪个二进制」）
 - status-document.spec.ts —— 状态文档形状守卫的两侧：读者能处理的要放行，会在渲染期抛错的要拒绝
 - upstream.spec.ts
 - variants.spec.ts
