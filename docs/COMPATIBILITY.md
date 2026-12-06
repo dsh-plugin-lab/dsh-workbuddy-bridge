@@ -23,6 +23,12 @@
 （`cnAppDiscovery()`，宿主与 CLI 共用一处），默认路径也按策略取 —— 两者混用会让一条策略
 报出另一条平台的路径。判据见根 [AGENTS.md](../AGENTS.md) 的活跃坑。
 
+**WorkBuddy 5.12 起的 Windows 安装是分阶段布局**：安装根目录的 `WorkBuddy.exe` 只剩一个
+启动器（忽略 `-e`），真正的 Electron 运行时在 `versions\<版本>\<App>-app.exe` 下（CN 与
+国际版各按自己的文件名）。发现命中 `versions\` 时自动选数值最新的可执行运行时
+（判据：[tests/staged-runtime.spec.ts](../tests/staged-runtime.spec.ts)）；没有该目录的
+旧布局行为不变。
+
 ## 模型目录来源
 
 - **国内版**：走官方 CLI 同款接口。

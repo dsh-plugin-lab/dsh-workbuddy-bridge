@@ -110,10 +110,7 @@ const WINDOWS_STAGED_APP_FILENAME: Readonly<Record<WorkBuddyElectronProduct, str
  * newest matters because an upgrade leaves the previous version directory
  * behind, and an older runtime may predate the staged layout entirely.
  */
-function stagedWindowsRuntime(
-  root: string,
-  product: WorkBuddyElectronProduct,
-): string | undefined {
+function stagedWindowsRuntime(root: string, product: WorkBuddyElectronProduct): string | undefined {
   const stagedRoot = join(root, WINDOWS_STAGED_DIRECTORY)
   let names: string[]
   try {
@@ -128,7 +125,8 @@ function stagedWindowsRuntime(
       segments: name.split('.').map((part) => Number.parseInt(part, 10)),
     }))
     .filter(
-      ({ segments }) => segments.length > 0 && segments.every((segment) => Number.isFinite(segment)),
+      ({ segments }) =>
+        segments.length > 0 && segments.every((segment) => Number.isFinite(segment)),
     )
     .sort((left, right) => compareVersionSegments(right.segments, left.segments))
   for (const { name } of ranked) {
