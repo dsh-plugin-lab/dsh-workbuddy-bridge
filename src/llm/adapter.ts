@@ -47,13 +47,29 @@ export const WORKBUDDY_STREAM_IDLE_TIMEOUT_MS = 300_000
  * deterministic inline request version, so the route simply adopts the host's
  * defaults rather than inventing tighter ones — crossing them would rewrite
  * the request prefix, which this route never has a reason to do.
+ *
+ * **0.2.2-rc.5 moved the per-image cap out of the resolved profile.** What was
+ * `requestImageMaxBytes` (a request-level total) is now two things, and they are
+ * not interchangeable:
+ *   - `requestImageBudgetCount` — a *required* member of
+ *     `ResolvedPiAiProviderProfile`: the divisor that shares the request budget.
+ *     Hand-assembling the profile (see `createWorkBuddyAdapter`) means adopting
+ *     it explicitly, exactly like `modelErrors` before it.
+ *   - `requestImageMaxBytes` — still a *config* member of `PiAiProviderProfile`,
+ *     but the host `Omit`s it out of the resolved type and refuses the internal
+ *     `maxImageBytes` spelling on input, so a hand-built `Resolved…` literal must
+ *     not carry either one.
+ * The effective per-image cap is `min(cap, 3 × floor(maxRequestImageBytes ÷
+ * (4 × requestImageBudgetCount)))`; at the host defaults below that share is
+ * 0.75 MiB, and this route deliberately keeps the host's numbers rather than
+ * re-deriving a tighter one.
  */
 const REQUEST_IMAGE_BUDGETS = {
   maxRequestImageBytes: 20_971_520,
   maxRequestImages: 50,
   imageOffloadCountQuantum: 10,
+  requestImageBudgetCount: 20,
   requestImagePixelBudget: 4_194_304,
-  requestImageMaxBytes: 1_048_576,
 } as const
 
 /**
@@ -252,7 +268,9 @@ function toPiModel(
  * public export surface (root entry, `lib/` deep imports blocked by the
  * exports map, `src/` not shipped), so hand-assembly is the only supported
  * path and every newly required field must be adopted here explicitly —
- * `modelErrors` is one such field.
+ * `modelErrors` was the first such field, `requestImageBudgetCount` the second
+ * (0.2.2-rc.5, see `REQUEST_IMAGE_BUDGETS`). 0.3.0 still exposes no public
+ * resolver, so this debt is structural rather than temporary.
  */
 export function createWorkBuddyAdapter(options: WorkBuddyAdapterOptions): WorkBuddyAdapter {
   const { shim, catalog, resolveAttachments, observe, hidden } = options

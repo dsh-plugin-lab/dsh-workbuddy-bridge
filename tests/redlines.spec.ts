@@ -329,7 +329,13 @@ describe('浏览器半体产物不内联宿主运行时', () => {
     'react/jsx-runtime',
     'react-dom/client',
     // staticLinked 平台模块，由宿主装载器提供。
-    '@deepseek-ai/dsh-client-ui-primitives',
+    //
+    // **0.3.0-rc.1 起只有 `/client` 这一条能取到值**：包根是 `immediately`
+    // Client 行那个空的 `apply`，从根 import `Button` / `settingsTextField`
+    // 这类值在编译期照样通过（根与 `/client` 的 types 指向同一份 `.d.ts`），
+    // 运行时却是 `undefined` —— 又一次「宿主删了符号而本仓照样编译」的形状。
+    // 判据留在产物上：根路径重新出现在 require 里，就说明有人又把值 import 回去了。
+    '@deepseek-ai/dsh-client-ui-primitives/client',
   ]
 
   it('产物只 require 宿主提供的模块', () => {

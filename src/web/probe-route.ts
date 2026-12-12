@@ -226,6 +226,11 @@ export function registerWorkBuddyProbeRoute(
     const dispose = ctx.webServer.register({
       kind: 'exact',
       path,
+      // Explicit for the same reason as the other two routes: this one both
+      // reads catalog state and accepts the `X-WorkBuddy-Probe-Key` header, so
+      // it must never fall back to whatever the host default happens to be.
+      // See docs/ARCHITECTURE.md, "Why the three web routes are gated".
+      auth: 'required',
       handler: workBuddyProbeHandler(deps, key),
     })
     return () => {

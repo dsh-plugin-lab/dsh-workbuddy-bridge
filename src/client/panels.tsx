@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Button, Checkbox, Tag, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Checkbox, Tag, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { formatNumber, formatPercent, formatTime, formatTokens } from './format.ts'
 import { Field, Part } from './field.tsx'
 import type { WorkBuddyLocaleKey, WorkBuddyTranslate } from './locales.ts'

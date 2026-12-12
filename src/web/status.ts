@@ -287,6 +287,11 @@ export function registerWorkBuddyStatusRoute(
     const dispose = ctx.webServer.register({
       kind: 'exact',
       path,
+      // Spelled out rather than inherited: `WebRoute.auth` defaults to
+      // `'required'` on this host line, and a route carrying account state must
+      // not depend on a default someone else can change. See
+      // docs/ARCHITECTURE.md, "Why the three web routes are gated".
+      auth: 'required',
       handler: workBuddyStatusHandler(deps),
     })
     return () => {

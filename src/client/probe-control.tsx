@@ -62,7 +62,11 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Button, Tooltip, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  Button,
+  Tooltip,
+  useDismissOnOutsidePointer,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ModelDirectory } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import { cardVariantFor } from './variants.ts'
 import type { WorkBuddyCardVariant } from './variants.ts'
@@ -543,8 +547,12 @@ function ProbePanel({
   onDetect,
   t,
 }: {
-  /** The portalled surface, used by the dismissal test. */
-  panelRef: React.RefObject<HTMLElement>
+  /**
+   * The portalled surface, used by the dismissal test. `| null` because that is
+   * what React 19's `useRef<T>(null)` returns (and what the host's
+   * `useDismissOnOutsidePointer` now declares) — read only after mount.
+   */
+  panelRef: React.RefObject<HTMLElement | null>
   /**
    * The anchor property only — placement is CSS. The panel is portalled to
    * `document.body`, so it inherits nothing from the control; this carries the

@@ -110,6 +110,11 @@ export function registerWorkBuddyCreditRoute(
     const dispose = ctx.webServer.register({
       kind: 'exact',
       path,
+      // Explicit for the same reason as the status route: this one answers with
+      // the account's balance, so an inherited default is not a decision we
+      // want to leave to the host. See docs/ARCHITECTURE.md, "Why the three web
+      // routes are gated".
+      auth: 'required',
       handler: workBuddyCreditHandler(deps),
     })
     return () => {

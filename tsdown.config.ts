@@ -35,6 +35,11 @@ const CLIENT_EXTERNALS = [
   '@deepseek-ai/cordis',
   '@deepseek-ai/dsh-client-ui-slots',
   '@deepseek-ai/dsh-client-locale/client',
+  // The `immediately` Client packages are addressed through their `/client`
+  // entry: the package root is the empty `apply` of the row, so importing
+  // values from it yields `undefined` at runtime (0.3.0-rc.1). Every official
+  // client bundle in that line requires this same subpath.
+  '@deepseek-ai/dsh-client-ui-primitives/client',
 ] as const
 
 /**

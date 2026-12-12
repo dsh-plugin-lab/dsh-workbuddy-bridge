@@ -123,12 +123,19 @@ describe('WorkBuddy adapter model descriptors', () => {
   })
 })
 
-describe('request-image contract (0.1.7 host)', () => {
+describe('request-image contract', () => {
   /**
-   * The host's `readImageRequest(ref, target)` takes a per-image target
-   * `{ width, height, maxBytes }` — the shape pi-ai sends. The adapter hands
-   * the store through unchanged, so this pins the boundary: an image-bearing
-   * request reaches the store with that target and nothing else bolted on.
+   * The host's `readImageRequest(ref, target)` takes a per-image target — the
+   * shape pi-ai sends. The adapter hands the store through unchanged, so this
+   * pins the boundary: an image-bearing request reaches the store with that
+   * target and nothing else bolted on.
+   *
+   * **0.2.2-rc.5 renamed the target's fields** (`pi-image-resize-defaults`):
+   * `maxBytes` became a hard `maxImageBytes` plus a soft `imageTargetBytes`.
+   * The assertion below pins the **key set** rather than the numbers — the
+   * values are the host's own arithmetic over the budgets we declare, so
+   * copying them here would be a value that drifts without telling us anything
+   * about this repo's boundary.
    */
   const IMAGE_MESSAGE = {
     id: 'test-message' as never,
@@ -196,8 +203,20 @@ describe('request-image contract (0.1.7 host)', () => {
         // drain; the store's sentinel is expected to end the iteration
       }
     }).rejects.toThrow('PAST_VALIDATION')
-    // The host's own target shape, with nothing added.
-    expect(observed).toMatchObject({ width: 1, height: 1, maxBytes: 1_048_576 })
+    // The host's own target shape, with nothing added and nothing left over
+    // from the pre-0.2.2-rc.5 spelling.
+    expect(Object.keys(observed as Record<string, unknown>).sort()).toEqual([
+      'height',
+      'imageTargetBytes',
+      'maxImageBytes',
+      'width',
+    ])
+    expect(observed).not.toHaveProperty('maxBytes')
     expect(observed).not.toHaveProperty('maxPixels')
+    const target = observed as { maxImageBytes: number; imageTargetBytes: number }
+    // The soft target is bounded by the hard cap — the one relation this repo
+    // can assert without restating the host's budget arithmetic.
+    expect(target.imageTargetBytes).toBeGreaterThan(0)
+    expect(target.imageTargetBytes).toBeLessThanOrEqual(target.maxImageBytes)
   })
 })

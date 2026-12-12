@@ -16,8 +16,8 @@ import {
   IconRefreshOutlineRegular,
   SegmentedTabs,
   StateDot,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { SegmentedTab, StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { SegmentedTab, StateDotState } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { AssistBlock, CreditsPanel, ModelsPanel, ProbePanel, assistCodeFor } from './panels.tsx'
 import { PanelBoundary } from './PanelBoundary.tsx'
 import { Field, Part } from './field.tsx'

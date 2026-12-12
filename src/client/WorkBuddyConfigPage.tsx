@@ -18,7 +18,11 @@
  */
 
 import type { ReactNode } from 'react'
-import { SettingsForm, SettingsValueField, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  SettingsForm,
+  SettingsValueField,
+  Switch,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { WorkBuddyCard } from './WorkBuddyCard.tsx'
 import { CARD_VARIANTS } from './variants.ts'
