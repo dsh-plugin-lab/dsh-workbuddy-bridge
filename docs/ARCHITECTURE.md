@@ -32,6 +32,8 @@ src/
 
 **轮询**：30 秒一次凭据存在性检查（`DSH_WORKBUDDY_POLL_MS` 可覆盖，仅测试/诊断用，不是产品设置）。同身份的令牌轮换不触发目录重抓；失败的抓取按退避重试，成功落地后停止。
 
+**单图上限随宿主跌到 0.75 MiB**：宿主从 `0.2.2-rc.5` 起把逐图上限搬出了 resolved profile，改由 `maxRequestImageBytes ÷ requestImageBudgetCount ÷ 4 × 3` 现算（`dsh-llm-pi-ai`）。本插件声明的那组值（`src/llm/adapter.ts` 的 `REQUEST_IMAGE_BUDGETS`）算下来是 **786,432 字节**，而 0.2.x 线上自己写死的 `requestImageMaxBytes: 1_048_576` 是 **1 MiB** —— 也就是同一张图现在会被压得更狠。这是跟随宿主算式的直接后果，不是本插件调紧的；写在这里是因为它**用户可感知**（图片画质），且旧的常量已经不在了。
+
 ## 浏览器半（src/client）
 
 官方契约按宿主声明走，没有宿主版本探测、没有防御性包装：
@@ -299,6 +301,7 @@ pnpm build         # tsdown，含 CSS Modules 编译
 
 - `tests/` 宿主半边：协议解析、目录生命周期、凭据、路由。**不**起真实网络，上游一律 stub。
 - `tests/browser/` 浏览器半边：`react-test-renderer` + stub 的 `window`/`fetch`。`harness.ts` 提供时钟推进（`tick()`）与合成事件——官方组件的事件处理器会读 `stopPropagation`，裸 `onClick()` 会炸。
+- `tests/browser/` 把 `@deepseek-ai/dsh-client-ui-primitives/client` 解析到该包**随包发布的源码**（`src/client/index.ts`），不是它的 `lib/client.js`：后者是浏览器模块加载器的 bundle（顶层只有 `window.__ModuleLoader__.load({ id, chunk, factory })`，自身零 `import`/`export`），Node 进程**无法** import 它，补 `window` 也不行。代价写在明处——这条 lane 跑的是宿主**源码**，不是宿主**产物**；产物级判据只有真机，见下面的「已知未覆盖」。
 - 宿主测试的断言按"用户可见事实"写（如"卡片仍显示账号名"），不按实现写。
 
 ## 已知未覆盖

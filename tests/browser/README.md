@@ -2,6 +2,11 @@
 
 职责：见 [../docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md) 的「浏览器半边」一节；本目录跑的是**真实 React 树**（react-test-renderer），不是纯函数替身。
 
+`@deepseek-ai/dsh-client-ui-primitives/client` 由 [vitest.config.ts](../../vitest.config.ts) 的 `PRIMITIVES_CLIENT_ALIAS` 解析到该包**随包发布的源码**（`src/client/index.ts`），不是 `lib/client.js` —— 后者是浏览器模块加载器的 bundle（顶层只有 `window.__ModuleLoader__.load(...)`，自身零 `import`/`export`），Node 里 import 不了。**所以这条 lane 跑的是宿主源码，不是宿主产物**；产物级判据只有真机。
+
+`setup.ts` 只做一件事：把 `IS_REACT_ACT_ENVIRONMENT` 置真，否则 React 19 下 `act()` 允许不 flush 而用例照样变绿。
+
+
 - card.spec.ts —— 变体卡片的渲染契约：首读前后、失败**不**清空已上屏的文档、最新读胜过更早的慢读、三条标签页是真 tabpanel、
   卡片只有一个刷新（在整卡级的动作行上，三个标签页都在）、检测页的清除按钮挂在字段行上（不在列表下方）、
   面板崩溃被限制在一块内

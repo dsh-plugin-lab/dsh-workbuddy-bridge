@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { defineConfig } from 'vitest/config'
 
 /** Mirror the build-time define from tsdown.config.ts so tests see the same version. */
@@ -39,6 +40,33 @@ const CSS_IMPORTING_OFFICIAL_PACKAGES = [
   /@deepseek-ai\/dsh-client-ui-primitives/,
   /@deepseek-ai\/dsh-client-store/,
 ] as const
+
+/**
+ * Resolve the primitives **source** barrel, not the shipped `/client` bundle.
+ *
+ * Since 0.3.0-rc.1 the package root exports no values (`lib/index.js` is the
+ * empty `apply` of its `immediately` Client row) and the values live in
+ * `/client`, which is a **browser module-loader bundle**: its only top-level
+ * statement is `window.__ModuleLoader__.load({ id, chunk, factory })`, it has
+ * zero `import`/`export` statements of its own, and the factory hands the real
+ * exports to the loader. So no Node process can import it — a `window` stub
+ * would not help, because the module contributes no ESM names either way.
+ *
+ * The package publishes its TypeScript sources (`files` includes `src`, and
+ * `exports` maps `./src/*`), so the lane compiles the same code the bundle is
+ * built from. This is a **test-environment** decision only: `src/**` keeps
+ * importing `/client`, and the build still externalises it.
+ *
+ * The cost is on the record: the lane now exercises host *source*, not host
+ * *artifacts*. It never exercised the artifact — that bundle cannot load
+ * outside a browser — so the only artifact-level judge remains a real host.
+ */
+const PRIMITIVES_CLIENT_ALIAS = {
+  find: /^@deepseek-ai\/dsh-client-ui-primitives\/client$/,
+  replacement: createRequire(import.meta.url).resolve(
+    '@deepseek-ai/dsh-client-ui-primitives/src/client/index.ts',
+  ),
+} as const
 
 /**
  * vitest 4's `projects` run each entry as its own vite server and do NOT
@@ -95,10 +123,16 @@ export default defineConfig({
       {
         define: VERSION_DEFINE,
         plugins: [cssStub],
+        /**
+         * `projects` do not inherit vite-level `resolve` from this file (see the
+         * `VERSION_DEFINE` note above), so the primitives alias is repeated here.
+         */
+        resolve: { alias: [PRIMITIVES_CLIENT_ALIAS] },
         test: {
           name: 'browser',
           include: ['tests/browser/**/*.spec.ts'],
           environment: 'node',
+          setupFiles: ['tests/browser/setup.ts'],
           server: { deps: { inline: [...CSS_IMPORTING_OFFICIAL_PACKAGES] } },
         },
       },
