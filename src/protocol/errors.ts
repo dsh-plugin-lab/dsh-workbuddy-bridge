@@ -201,8 +201,18 @@ export function classifyUpstreamError(status: number, body: string): UpstreamErr
   return classifyUpstreamFailure(status, body).kind
 }
 
-/** HTTP 状态到类别的兜底映射；传输层失败（0）算服务端。 */
+/**
+ * HTTP 状态到类别的兜底映射；传输层失败（0）算服务端。
+ *
+ * A bare 401/403 (often an HTML page from the gateway, with no JSON envelope
+ * or machine code) is an authentication failure, not a malformed request:
+ * keep `session_dead` so the shim surfaces HTTP 401 and the host shows the
+ * login-expired path instead of a misleading 400 client error (issue #60).
+ * Structured 403s that name a non-auth refusal (e.g. `11140` request illegal)
+ * are classified by their code before this fallback runs.
+ */
 function kindOfStatus(status: number): UpstreamErrorKind {
+  if (status === 401 || status === 403) return 'session_dead'
   if (status === 402) return 'hard_credit'
   if (status === 429) return 'soft_rate'
   if (status === 404) return 'not_found'

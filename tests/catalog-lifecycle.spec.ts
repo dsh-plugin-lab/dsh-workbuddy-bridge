@@ -762,4 +762,62 @@ describe('identity changes during catalog loading', () => {
     expect(saved.entries['uid-a:ent-1']).toBeUndefined()
     expect(saved.entries['uid-b:ent-1']).toBeDefined()
   }, 45_000)
+
+  it('re-points the live credential store when the volatile authFile changes', async () => {
+    const root = await tempDir()
+    const first = join(root, 'first.info')
+    const second = join(root, 'second.info')
+    await writeFile(first, credentialDocument('copilot.tencent.com', 'uid-a'))
+    await writeFile(second, credentialDocument('copilot.tencent.com', 'uid-b'))
+    vi.stubEnv('DSH_HOME', root)
+    vi.stubEnv('WORKBUDDY_AUTH_FILE', '')
+    vi.stubEnv('WORKBUDDY_AI_AUTH_FILE', join(root, 'absent-ai.info'))
+    vi.stubEnv('DSH_WORKBUDDY_POLL_MS', '100')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        const auth = String(
+          (init?.headers as Record<string, string> | undefined)?.['Authorization'] ?? '',
+        )
+        return fakeResponse(
+          auth.includes('uid-b')
+            ? catalogEnvelope('configured-b-model', 'Configured B')
+            : catalogEnvelope('configured-a-model', 'Configured A'),
+        )
+      }),
+    )
+
+    const ctx = new Context()
+    context = ctx
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(FakeWebServer)
+    const fiber = ctx.plugin(WorkBuddy, {
+      authFile: first,
+      authFileAI: '',
+      probeConsent: false,
+      useMaximumContextWindow: true,
+    })
+    await fiber
+    await vi.waitFor(async () => {
+      expect((await ctx.llm.listModels('workbuddy')).map((model) => model.id)).toEqual([
+        'configured-a-model',
+      ])
+    })
+
+    // The loader commits a volatile-only edit into the running config's
+    // reference; the store must observe it on its next read without a remount.
+    const writable = Symbol.for('cosmokit.volatile.write')
+    const refs = fiber.effectiveConfig as {
+      authFile: { get(): string; [key: symbol]: unknown }
+    }
+    const write = refs.authFile[writable]
+    expect(typeof write).toBe('function')
+    ;(write as (value: unknown) => void)(second)
+
+    await vi.waitFor(async () => {
+      expect((await ctx.llm.listModels('workbuddy')).map((model) => model.id)).toEqual([
+        'configured-b-model',
+      ])
+    })
+  })
 })

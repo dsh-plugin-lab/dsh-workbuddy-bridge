@@ -80,7 +80,7 @@ src/
 
 这条分界是本插件最重要的设计决定：
 
-- **静态部署状态** → `Config` schema（`authFile`、`authFileAI`、`probeConsent`、`useMaximumContextWindow`）。`Config` schema **就是**设置文档，宿主按包名服务它，写入走 revision 封装的 `mutate`。没有第二份「设置区」。
+- **静态部署状态** → `Config` schema（`authFile`、`authFileAI`、`probeConsent`、`useMaximumContextWindow`）。`Config` schema **就是**设置文档，宿主按包名服务它，写入走 revision 封装的 `mutate`。没有第二份「设置区」。字段都是 volatile 引用，运行期按需读取：`authFile` / `authFileAI` 经 provider 在每次凭据读取时重解析，保存后下一次轮询或请求即生效，不重挂插件。
 - **实时账号状态**（账号、积分、目录来源、上下文与显隐、探测结果）→ 只读。卡片是宿主事实的报告者，不是编辑者；唯一的写路径是探测控制路由，且每次写完回读，让宿主的真相留在屏上。
 
 由此不存在「卡片说保存了、宿主却拒绝了」那一类错误：写路径只有一条，且写入后必回读。
@@ -275,6 +275,7 @@ src/
 - **只有 `session_dead` 把 `(http 401)` 写进文本**：那一类的状态码正是可执行信息（重新登录），宿主读成 AUTH 恰好是对的；其余类别一律不裸露状态码。
 
 `11140`（账号风控限制）因此归 `client` 而不是 `session_dead`：重登录对它无效，归成鉴权会让用户走进死路。
+没有 JSON 信封或机器码的裸 401/403（例如网关返回的 HTML 401 页面）则按状态归 `session_dead`，让重新登录提示生效，而不是误报成 400 client（issue #60）；带 `11140` 等机器码的 403 仍先命中码表。
 
 ## 兼容性契约（改动前必读）
 

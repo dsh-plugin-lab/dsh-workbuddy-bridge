@@ -103,13 +103,17 @@ describe('variant descriptors', () => {
     }
   })
 
-  it('reuses the platform probe order when swapping the basename', () => {
-    // Both apps write into the same shared CodeBuddyExtension directory, so only
-    // the filename may differ — the per-platform ordering must survive intact.
+  it('puts each variant’s 5.13 home path first and maps the legacy basenames together', () => {
+    // WorkBuddy 5.13 moved each product to its own home-scoped directory. The
+    // legacy CodeBuddyExtension candidates after it still differ only by the
+    // filename and must keep the platform’s shared probe order.
     const cn = desktopAuthCandidatesFor(CN_VARIANT)
     const ai = desktopAuthCandidatesFor(AI_VARIANT)
+    expect(cn[0]!.endsWith(join('.workbuddy', 'auth', 'workbuddy-desktop.info'))).toBe(true)
+    expect(ai[0]!.endsWith(join('.workbuddy-ai', 'auth', 'workbuddy-desktop-ai.info'))).toBe(true)
     expect(ai).toHaveLength(cn.length)
     for (const [index, path] of ai.entries()) {
+      if (index === 0) continue
       expect(path.endsWith('workbuddy-desktop-ai.info')).toBe(true)
       expect(cn[index]!.replace(/workbuddy-desktop\.info$/, 'workbuddy-desktop-ai.info')).toBe(path)
     }

@@ -13,12 +13,16 @@
 
 | 平台 | 行为 |
 |---|---|
-| macOS | 直接支持（读 App 自己的凭据文件） |
-| Windows | 依次探测 Local 与 Roaming AppData（实测可用） |
-| Linux | 凭据走 XDG 目录；Electron 固定取 deb 安装的 `/opt/WorkBuddy/workbuddy`（实测 5.11.8，**不走 PATH**——包装器会遮蔽真二进制），不在时按未找到处理 |
-| WSL | 优先读挂载的 Windows 用户目录 |
+| macOS | 先读 `~/.workbuddy/auth`（国际版 `~/.workbuddy-ai/auth`），再回退 App 自己的旧 `Application Support` 路径 |
+| Windows | 先读 `%USERPROFILE%\.workbuddy\auth`（国际版 `%USERPROFILE%\.workbuddy-ai\auth`），再依次回退 Legacy Local 与 Roaming AppData（实测可用） |
+| Linux | 先读 `~/.workbuddy/auth`（国际版 `~/.workbuddy-ai/auth`），再回退 XDG 目录；Electron 固定取 deb 安装的 `/opt/WorkBuddy/workbuddy`（实测 5.11.8，**不走 PATH**——包装器会遮蔽真二进制），不在时按未找到处理 |
+| WSL | 优先读挂载的 Windows 用户目录（5.13 新路径与 Legacy 路径），再回退原生 Linux 路径 |
 
 找不到时用 `WORKBUDDY_AUTH_FILE`（国际版 `WORKBUDDY_AI_AUTH_FILE`）指定实际文件。
+
+WorkBuddy 5.13 把登录凭据从旧的 `CodeBuddyExtension/Data/Public/auth` 迁到了上面的 home 路径；
+旧文件留在原地但不再更新，所以新路径排在最前、旧路径只作迁移前的回退（issue #60）。
+插件页里保存的登录文件路径通过 volatile 引用在下一次读取时生效，不需要重挂插件。
 
 桌面凭据是 at-rest 加密的，**取凭据必须用 WorkBuddy 自带的 Electron**；发现策略按平台选
 （`cnAppDiscovery()`，宿主与 CLI 共用一处），默认路径也按策略取 —— 两者混用会让一条策略

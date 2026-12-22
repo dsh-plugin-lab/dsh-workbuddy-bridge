@@ -582,6 +582,18 @@ describe('classifyUpstreamError', () => {
     expect(classifyUpstreamError(401, 'Offline user session not found')).toBe('session_dead')
   })
 
+  it('classifies bare gateway 401/403 pages as session dead, not client', () => {
+    // WorkBuddy 5.13 can answer a stale copied credential with an APISIX HTML
+    // page instead of the JSON envelope. That is still an auth failure: the
+    // shim must surface a 401/session-dead message, not a 400 client error
+    // (issue #60).
+    const html =
+      '<html><head><title>401 Authorization Required</title></head><body><center><h1>401 Authorization Required</h1></center><hr><center>openresty</center></body></html>'
+    expect(classifyUpstreamError(401, html)).toBe('session_dead')
+    expect(classifyUpstreamError(403, '<html><body>Forbidden</body></html>')).toBe('session_dead')
+    expect(classifyUpstreamError(403, '')).toBe('session_dead')
+  })
+
   it('classifies 429 as soft rate', () => {
     expect(classifyUpstreamError(429, 'slow down')).toBe('soft_rate')
   })
