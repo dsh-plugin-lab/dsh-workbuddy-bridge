@@ -358,6 +358,22 @@ describe('Windows default desktop path probing', () => {
     })
   })
 
+  it('does not resurrect a frozen legacy file after the 5.13 auth directory exists', async () => {
+    const { home, current, local } = await fakeWindowsHome()
+    await mkdir(join(current, '..'), { recursive: true })
+    await mkdir(join(local, '..'), { recursive: true })
+    await writeFile(local, windowsDoc('stale-legacy'))
+    await asWindows(home, async () => {
+      expect(defaultDesktopAuthCandidates()).toEqual([current])
+      const store = new WorkBuddyCredentialStore({
+        ownPath: join(home, 'own.json'),
+        refresh: async (credential) => ({ accessToken: credential.accessToken }),
+      })
+      await expect(store.current()).resolves.toBeUndefined()
+      await expect(store.status()).resolves.toMatchObject({ state: 'signed-out' })
+    })
+  })
+
   it('reads the Local AppData file when only it exists', async () => {
     const { home, local } = await fakeWindowsHome()
     await mkdir(join(local, '..'), { recursive: true })

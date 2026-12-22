@@ -20,6 +20,15 @@ import {
   WorkBuddyUpstreamClient,
 } from '../src/protocol/client.ts'
 
+// `desktopAuthCandidatesFor()` checks the real home for a WorkBuddy 5.13
+// directory to decide whether the legacy fallback is still reachable. Pin
+// `homedir()` for the path-order case so the assertion is machine-independent.
+const fakeOs = vi.hoisted(() => ({ home: undefined as string | undefined }))
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>()
+  return { ...actual, homedir: () => fakeOs.home ?? actual.homedir() }
+})
+
 /**
  * The two-variant contract. Both products share one auth directory and repeat
  * several model ids, so these tests cover the three ways that can go wrong:
@@ -103,19 +112,27 @@ describe('variant descriptors', () => {
     }
   })
 
-  it('puts each variant’s 5.13 home path first and maps the legacy basenames together', () => {
+  it('puts each variant’s 5.13 home path first and maps the legacy basenames together', async () => {
     // WorkBuddy 5.13 moved each product to its own home-scoped directory. The
     // legacy CodeBuddyExtension candidates after it still differ only by the
     // filename and must keep the platform’s shared probe order.
-    const cn = desktopAuthCandidatesFor(CN_VARIANT)
-    const ai = desktopAuthCandidatesFor(AI_VARIANT)
-    expect(cn[0]!.endsWith(join('.workbuddy', 'auth', 'workbuddy-desktop.info'))).toBe(true)
-    expect(ai[0]!.endsWith(join('.workbuddy-ai', 'auth', 'workbuddy-desktop-ai.info'))).toBe(true)
-    expect(ai).toHaveLength(cn.length)
-    for (const [index, path] of ai.entries()) {
-      if (index === 0) continue
-      expect(path.endsWith('workbuddy-desktop-ai.info')).toBe(true)
-      expect(cn[index]!.replace(/workbuddy-desktop\.info$/, 'workbuddy-desktop-ai.info')).toBe(path)
+    const home = await tempDir()
+    fakeOs.home = home
+    try {
+      const cn = desktopAuthCandidatesFor(CN_VARIANT)
+      const ai = desktopAuthCandidatesFor(AI_VARIANT)
+      expect(cn[0]!.endsWith(join('.workbuddy', 'auth', 'workbuddy-desktop.info'))).toBe(true)
+      expect(ai[0]!.endsWith(join('.workbuddy-ai', 'auth', 'workbuddy-desktop-ai.info'))).toBe(true)
+      expect(ai).toHaveLength(cn.length)
+      for (const [index, path] of ai.entries()) {
+        if (index === 0) continue
+        expect(path.endsWith('workbuddy-desktop-ai.info')).toBe(true)
+        expect(cn[index]!.replace(/workbuddy-desktop\.info$/, 'workbuddy-desktop-ai.info')).toBe(
+          path,
+        )
+      }
+    } finally {
+      fakeOs.home = undefined
     }
   })
 

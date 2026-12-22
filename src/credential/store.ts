@@ -8,9 +8,10 @@
  * @module dsh-workbuddy-bridge/auth
  */
 
+import { existsSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { homedir, release } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { regionOf } from '../protocol/client.ts'
@@ -238,20 +239,31 @@ function dedupeCandidates(candidates: readonly string[]): string[] {
  * Each variant gets its own 5.13+ home path first, then the legacy shared
  * `CodeBuddyExtension` paths with that variant's filename. WSL puts the
  * Windows-side new path and legacy paths ahead of the native Linux entry.
+ *
+ * Once the 5.13 home directory exists, it is authoritative: a missing
+ * `workbuddy-desktop.info` there means the user signed out or has not signed in
+ * yet, so the frozen legacy copy must not be resurrected as a signed-in
+ * session. Before migration that directory does not exist and the legacy
+ * fallback still serves older installs.
  */
 export function desktopAuthCandidatesFor(variant: WorkBuddyVariant): string[] {
   const home = homedir()
   const current = homeDesktopAuthCandidate(home, variant)
   const legacy = legacyDesktopAuthCandidates(home, variant.desktopFilename)
   if (process.platform === 'linux' && isWsl()) {
+    const windowCurrent = homeDesktopAuthCandidate(wslWindowsHome(home), variant)
+    const currentCandidates = [windowCurrent, current]
+    if (currentCandidates.some((path) => existsSync(dirname(path)))) {
+      return dedupeCandidates(currentCandidates)
+    }
     return dedupeCandidates([
-      homeDesktopAuthCandidate(wslWindowsHome(home), variant),
+      windowCurrent,
       ...wslLegacyDesktopAuthCandidates(home, variant.desktopFilename),
       current,
       ...legacy,
     ])
   }
-  return dedupeCandidates([current, ...legacy])
+  return dedupeCandidates(existsSync(dirname(current)) ? [current] : [current, ...legacy])
 }
 
 /** First platform-default candidate; see {@link defaultDesktopAuthCandidates}. */
