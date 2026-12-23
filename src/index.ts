@@ -481,7 +481,7 @@ function fallbackFor(variant: WorkBuddyVariant): readonly WorkBuddyModelInfo[] {
 
 /** Build one variant's stores and probe state. */
 function createVariantRuntime(
-  config: Config,
+  getConfig: () => Config,
   variant: WorkBuddyVariant,
   identityOf: (variantId: string) => string | undefined,
   accountOf: (variantId: string) => string | undefined,
@@ -499,16 +499,17 @@ function createVariantRuntime(
       recordChatOutcome(outcome.status, outcome.message)
     },
   })
-  const configured = configuredAuthFile(config, variant)
   const store = new WorkBuddyCredentialStore({
     variant,
-    ...(configured === undefined ? {} : { desktopPath: configured }),
+    // Read the volatile reference on every store read: an authFile edit made
+    // in the settings form must re-point the live store without a remount.
+    desktopPathProvider: () => configuredAuthFile(getConfig(), variant),
     refresh: (credential) => client.refreshToken(credential),
   })
   const fallback = fallbackFor(variant)
   const catalog = new WorkBuddyCatalog(fallback)
   if (variant.id !== CN_VARIANT.id)
-    catalog.setUseMaximumContextWindow(config.useMaximumContextWindow === true)
+    catalog.setUseMaximumContextWindow(getConfig().useMaximumContextWindow === true)
   // Start hidden: a variant must serve no models until an account has actually
   // been adopted, so a signed-out variant is empty rather than showing a roster
   // whose models could only fail. `adoptIdentity` is what reveals it, and it
@@ -531,7 +532,7 @@ function createVariantRuntime(
     catalog,
     credentials: store,
     client,
-    consent: () => config.probeConsent,
+    consent: () => getConfig().probeConsent,
     // Observations are per account: the service reads and writes its records
     // against this identity, so one account's detected levels never answer for
     // another's, and an in-flight sweep cannot store under a new account.
@@ -773,7 +774,7 @@ export function apply(ctx: Context, refs: ConfigRefs): void {
   const creditIndex = new WorkBuddySessionCreditIndex()
   const runtimes = WORKBUDDY_VARIANTS.map((variant) =>
     createVariantRuntime(
-      config(),
+      config,
       variant,
       (id) => lastIdentities.get(id),
       (id) => lastAccounts.get(id),

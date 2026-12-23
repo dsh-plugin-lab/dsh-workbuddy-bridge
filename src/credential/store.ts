@@ -8,6 +8,7 @@
  * @module dsh-workbuddy-bridge/auth
  */
 
+import { existsSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { homedir, release } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -84,6 +85,12 @@ export interface WorkBuddyStoreOptions {
   variant?: WorkBuddyVariant
   /** Explicit desktop auth-file path, overriding env and platform defaults. */
   desktopPath?: string
+  /**
+   * Live resolver for the configured desktop auth-file path, called on every
+   * read. The plugin hands its volatile `authFile` reference to this so a saved
+   * settings change takes effect without remounting the plugin.
+   */
+  desktopPathProvider?: () => string | undefined
   /** Explicit plugin-owned copy path, defaulting under `$DSH_HOME`. */
   ownPath?: string
   /** Performs the upstream token refresh. */
@@ -127,6 +134,24 @@ const DESKTOP_AUTH_RELATIVE_PATH = [
   'workbuddy-desktop.info',
 ] as const
 
+/** WorkBuddy 5.13+ home-scoped credential paths, relative to the user's home. */
+const HOME_DESKTOP_AUTH_RELATIVE_PATH: Record<WorkBuddyVariant['region'], readonly string[]> = {
+  cn: ['.workbuddy', 'auth', 'workbuddy-desktop.info'],
+  global: ['.workbuddy-ai', 'auth', 'workbuddy-desktop-ai.info'],
+}
+
+/**
+ * The WorkBuddy 5.13+ credential path for one product, rooted at a user's home.
+ *
+ * 5.13 moved both apps out of the shared `CodeBuddyExtension` directory: CN
+ * writes `~/.workbuddy/auth/workbuddy-desktop.info`, the international app
+ * `~/.workbuddy-ai/auth/workbuddy-desktop-ai.info`. The legacy location stays in
+ * the candidate list as a fallback for installs that have not migrated yet.
+ */
+function homeDesktopAuthCandidate(home: string, variant: WorkBuddyVariant): string {
+  return join(home, ...HOME_DESKTOP_AUTH_RELATIVE_PATH[variant.region])
+}
+
 /** Whether this Linux process is running inside Windows Subsystem for Linux. */
 function isWsl(): boolean {
   if (process.platform !== 'linux') return false
@@ -145,84 +170,55 @@ function windowsPathForWsl(value: string | undefined): string | undefined {
   return join('/mnt', drivePath[1]!.toLowerCase(), ...drivePath[2]!.split(/[\\/]+/u))
 }
 
-/** Windows desktop credential candidates visible from a WSL process. */
-function wslDesktopAuthCandidates(home: string): string[] {
-  const profile =
-    windowsPathForWsl(process.env['USERPROFILE']) ?? join('/mnt/c/Users', basename(home))
+/** The Windows user's home directory as seen from a WSL process. */
+function wslWindowsHome(home: string): string {
+  return windowsPathForWsl(process.env['USERPROFILE']) ?? join('/mnt/c/Users', basename(home))
+}
+
+/** Legacy Windows desktop credential candidates visible from a WSL process. */
+function wslLegacyDesktopAuthCandidates(home: string, filename: string): string[] {
+  const profile = wslWindowsHome(home)
   const localAppData =
     windowsPathForWsl(process.env['LOCALAPPDATA']) ?? join(profile, 'AppData', 'Local')
   const roamingAppData =
     windowsPathForWsl(process.env['APPDATA']) ?? join(profile, 'AppData', 'Roaming')
-  return [
-    join(localAppData, ...DESKTOP_AUTH_RELATIVE_PATH),
-    join(roamingAppData, ...DESKTOP_AUTH_RELATIVE_PATH),
-  ]
+  const tail = [...DESKTOP_AUTH_RELATIVE_PATH.slice(0, -1), filename]
+  return [join(localAppData, ...tail), join(roamingAppData, ...tail)]
+}
+
+/** Legacy desktop-auth candidates under the platform's user-data roots. */
+function legacyDesktopAuthCandidates(home: string, filename: string): string[] {
+  const tail = [...DESKTOP_AUTH_RELATIVE_PATH.slice(0, -1), filename]
+  if (process.platform === 'darwin') return [join(home, 'Library', 'Application Support', ...tail)]
+  if (process.platform === 'win32') {
+    return [join(home, 'AppData', 'Local', ...tail), join(home, 'AppData', 'Roaming', ...tail)]
+  }
+  if (process.platform === 'linux') {
+    // An XDG override is adopted only as a non-empty absolute path; an invalid
+    // value falls back to the platform default rather than joining a relative
+    // path onto it.
+    const configHome = xdgBase('XDG_CONFIG_HOME', join(home, '.config'))
+    const dataHome = xdgBase('XDG_DATA_HOME', join(home, '.local', 'share'))
+    return [join(configHome, ...tail), join(dataHome, ...tail)]
+  }
+  return []
 }
 
 /**
  * Platform-default candidates for the WorkBuddy desktop app's auth file, in
- * probe order. Windows probes both AppData roots: current builds write under
- * `%LOCALAPPDATA%` (Local), older ones under `%APPDATA%` (Roaming). Linux
- * probes both XDG bases — most distributions write under the config home,
- * but UOS/deepin builds write under the data home (issue #43), and probing
- * only one silently reads a signed-in app as signed out. WSL probes those
- * same Windows locations through its mounted Windows profile before the
- * native Linux locations.
+ * probe order. Both products write under their home-scoped directory first
+ * (WorkBuddy 5.13+: `~/.workbuddy/auth` for CN, `~/.workbuddy-ai/auth` for the
+ * international app). The legacy `CodeBuddyExtension` paths stay as fallbacks:
+ * Windows probes Local then Roaming AppData, and Linux probes the XDG config
+ * home then the data home (UOS/deepin, issue #43). WSL probes the mounted
+ * Windows profile before the native Linux locations.
+ *
+ * The variant-aware entry point is {@link desktopAuthCandidatesFor}. This
+ * zero-argument form stays the CN list for callers that only need the default
+ * product.
  */
 export function defaultDesktopAuthCandidates(): string[] {
-  const home = homedir()
-  if (process.platform === 'darwin') {
-    return [
-      join(
-        home,
-        'Library',
-        'Application Support',
-        'CodeBuddyExtension',
-        'Data',
-        'Public',
-        'auth',
-        'workbuddy-desktop.info',
-      ),
-    ]
-  }
-  if (process.platform === 'win32') {
-    return [
-      join(
-        home,
-        'AppData',
-        'Local',
-        'CodeBuddyExtension',
-        'Data',
-        'Public',
-        'auth',
-        'workbuddy-desktop.info',
-      ),
-      join(
-        home,
-        'AppData',
-        'Roaming',
-        'CodeBuddyExtension',
-        'Data',
-        'Public',
-        'auth',
-        'workbuddy-desktop.info',
-      ),
-    ]
-  }
-  if (process.platform === 'linux') {
-    // An XDG override is adopted only as a non-empty absolute path; an
-    // invalid value falls back to the platform default rather than joining a
-    // relative path onto it.
-    const configHome = xdgBase('XDG_CONFIG_HOME', join(home, '.config'))
-    const dataHome = xdgBase('XDG_DATA_HOME', join(home, '.local', 'share'))
-    // Config home first, keeping the probe order existing installs hit.
-    const linux = dedupeCandidates([
-      join(configHome, ...DESKTOP_AUTH_RELATIVE_PATH),
-      join(dataHome, ...DESKTOP_AUTH_RELATIVE_PATH),
-    ])
-    return isWsl() ? dedupeCandidates([...wslDesktopAuthCandidates(home), ...linux]) : linux
-  }
-  return []
+  return desktopAuthCandidatesFor(CN_VARIANT)
 }
 
 /** The XDG base directory for one env variable, or its platform default. */
@@ -240,14 +236,34 @@ function dedupeCandidates(candidates: readonly string[]): string[] {
 /**
  * The platform-default candidates for one variant, in probe order.
  *
- * Both apps write into the *same* shared `CodeBuddyExtension` auth directory
- * and differ only in the file's basename, so the per-platform ordering above
- * is reused verbatim and just the filename is swapped.
+ * Each variant gets its own 5.13+ home path first, then the legacy shared
+ * `CodeBuddyExtension` paths with that variant's filename. WSL puts the
+ * Windows-side new path and legacy paths ahead of the native Linux entry.
+ *
+ * Once the 5.13 home directory exists, it is authoritative: a missing
+ * `workbuddy-desktop.info` there means the user signed out or has not signed in
+ * yet, so the frozen legacy copy must not be resurrected as a signed-in
+ * session. Before migration that directory does not exist and the legacy
+ * fallback still serves older installs.
  */
 export function desktopAuthCandidatesFor(variant: WorkBuddyVariant): string[] {
-  return dedupeCandidates(
-    defaultDesktopAuthCandidates().map((path) => join(dirname(path), variant.desktopFilename)),
-  )
+  const home = homedir()
+  const current = homeDesktopAuthCandidate(home, variant)
+  const legacy = legacyDesktopAuthCandidates(home, variant.desktopFilename)
+  if (process.platform === 'linux' && isWsl()) {
+    const windowCurrent = homeDesktopAuthCandidate(wslWindowsHome(home), variant)
+    const currentCandidates = [windowCurrent, current]
+    if (currentCandidates.some((path) => existsSync(dirname(path)))) {
+      return dedupeCandidates(currentCandidates)
+    }
+    return dedupeCandidates([
+      windowCurrent,
+      ...wslLegacyDesktopAuthCandidates(home, variant.desktopFilename),
+      current,
+      ...legacy,
+    ])
+  }
+  return dedupeCandidates(existsSync(dirname(current)) ? [current] : [current, ...legacy])
 }
 
 /** First platform-default candidate; see {@link defaultDesktopAuthCandidates}. */
@@ -430,6 +446,7 @@ export class WorkBuddyCredentialStore {
   private readonly refreshMarginMs: number
   private readonly ownPath: string
   private readonly keyProvider: NonNullable<WorkBuddyStoreOptions['keyProvider']>
+  private readonly desktopPathProvider: (() => string | undefined) | undefined
   private desktopPathOverride: string | undefined
   private inflight: Promise<WorkBuddyCredential> | undefined
 
@@ -448,6 +465,7 @@ export class WorkBuddyCredentialStore {
         discovery: atRestDiscoveryFor(options.variant),
         product: atRestProductFor(options.variant),
       })
+    this.desktopPathProvider = options.desktopPathProvider
     this.desktopPathOverride = options.desktopPath
   }
 
@@ -458,9 +476,9 @@ export class WorkBuddyCredentialStore {
    */
   private resolveDesktopCandidates(): string[] {
     const fromEnv = process.env[this.variant?.env ?? WORKBUDDY_AUTH_FILE_ENV]
-    const explicit =
-      this.desktopPathOverride ??
-      (fromEnv !== undefined && fromEnv.trim() !== '' ? fromEnv : undefined)
+    const configured = this.desktopPathOverride ?? this.desktopPathProvider?.()
+    const envPath = fromEnv !== undefined && fromEnv.trim() !== '' ? fromEnv : undefined
+    const explicit = configured !== undefined && configured !== '' ? configured : envPath
     if (explicit !== undefined) return [explicit]
     return this.variant === undefined
       ? defaultDesktopAuthCandidates()

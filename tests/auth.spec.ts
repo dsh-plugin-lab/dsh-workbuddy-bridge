@@ -215,6 +215,40 @@ describe('WorkBuddyCredentialStore', () => {
     expect(store.desktopAuthPath()).toBe(second)
     await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at-b', nickname: 'B' })
   })
+
+  it('re-reads a live desktop-path provider on every resolve', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const first = join(dir, 'workbuddy-a.info')
+    const second = join(dir, 'workbuddy-b.info')
+    await writeFile(first, nestedDoc(Date.now() + 3600_000))
+    await writeFile(
+      second,
+      JSON.stringify({
+        auth: {
+          accessToken: 'at-live-b',
+          refreshToken: 'rt',
+          expiresAt: Date.now() + 7200_000,
+          domain: '',
+        },
+        account: { uid: 'uid-b', nickname: 'B' },
+      }),
+    )
+    let active = first
+    const store = new WorkBuddyCredentialStore({
+      desktopPathProvider: () => active,
+      ownPath: join(dir, 'own.json'),
+      refresh: async (credential) => ({ accessToken: credential.accessToken }),
+    })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at' })
+    expect(store.desktopAuthPath()).toBe(first)
+    active = second
+    expect(store.desktopAuthPath()).toBe(second)
+    await expect(store.resolve()).resolves.toMatchObject({
+      accessToken: 'at-live-b',
+      nickname: 'B',
+    })
+  })
 })
 
 describe('Windows default desktop path probing', () => {
@@ -231,9 +265,15 @@ describe('Windows default desktop path probing', () => {
   }
 
   /** Fake a win32 home; probes are mocked in, dirs under a temp root. */
-  async function fakeWindowsHome(): Promise<{ home: string; local: string; roaming: string }> {
+  async function fakeWindowsHome(): Promise<{
+    home: string
+    current: string
+    local: string
+    roaming: string
+  }> {
     const home = await mkdtemp(join(tmpdir(), 'wb-win-'))
     CLEANUP.push(() => rm(home, { recursive: true, force: true }))
+    const current = join(home, '.workbuddy', 'auth', 'workbuddy-desktop.info')
     const local = join(
       home,
       'AppData',
@@ -254,7 +294,7 @@ describe('Windows default desktop path probing', () => {
       'auth',
       'workbuddy-desktop.info',
     )
-    return { home, local, roaming }
+    return { home, current, local, roaming }
   }
 
   /** Run the case body as win32 with the given home; restore on exit. */
@@ -274,11 +314,63 @@ describe('Windows default desktop path probing', () => {
     }
   }
 
-  it('lists Local before Roaming on win32', async () => {
-    const { home, local, roaming } = await fakeWindowsHome()
+  it('lists the 5.13 home path before Local and Roaming on win32', async () => {
+    const { home, current, local, roaming } = await fakeWindowsHome()
     await asWindows(home, async () => {
       const candidates = defaultDesktopAuthCandidates()
-      expect(candidates).toEqual([local, roaming])
+      expect(candidates).toEqual([current, local, roaming])
+    })
+  })
+
+  it('reads the 5.13 home file when only it exists', async () => {
+    const { home, current } = await fakeWindowsHome()
+    await mkdir(join(current, '..'), { recursive: true })
+    await writeFile(current, windowsDoc('at-current'))
+    await asWindows(home, async () => {
+      const store = new WorkBuddyCredentialStore({
+        ownPath: join(home, 'own.json'),
+        refresh: async (credential) => ({ accessToken: credential.accessToken }),
+      })
+      await expect(store.resolve()).resolves.toMatchObject({
+        accessToken: 'at-current',
+        source: 'desktop',
+      })
+      expect(store.desktopAuthPath()).toBe(current)
+    })
+  })
+
+  it('prefers the 5.13 home file when it coexists with the legacy files', async () => {
+    const { home, current, local, roaming } = await fakeWindowsHome()
+    for (const [path, token] of [
+      [current, 'at-current'],
+      [local, 'at-local'],
+      [roaming, 'at-roaming'],
+    ] as const) {
+      await mkdir(join(path, '..'), { recursive: true })
+      await writeFile(path, windowsDoc(token))
+    }
+    await asWindows(home, async () => {
+      const store = new WorkBuddyCredentialStore({
+        ownPath: join(home, 'own.json'),
+        refresh: async (credential) => ({ accessToken: credential.accessToken }),
+      })
+      await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at-current' })
+    })
+  })
+
+  it('does not resurrect a frozen legacy file after the 5.13 auth directory exists', async () => {
+    const { home, current, local } = await fakeWindowsHome()
+    await mkdir(join(current, '..'), { recursive: true })
+    await mkdir(join(local, '..'), { recursive: true })
+    await writeFile(local, windowsDoc('stale-legacy'))
+    await asWindows(home, async () => {
+      expect(defaultDesktopAuthCandidates()).toEqual([current])
+      const store = new WorkBuddyCredentialStore({
+        ownPath: join(home, 'own.json'),
+        refresh: async (credential) => ({ accessToken: credential.accessToken }),
+      })
+      await expect(store.current()).resolves.toBeUndefined()
+      await expect(store.status()).resolves.toMatchObject({ state: 'signed-out' })
     })
   })
 
@@ -331,8 +423,8 @@ describe('Windows default desktop path probing', () => {
     })
   })
 
-  it('reports signed-out and lists both candidates when neither exists', async () => {
-    const { home, local } = await fakeWindowsHome()
+  it('reports signed-out and lists every candidate when none exists', async () => {
+    const { home, current, local } = await fakeWindowsHome()
     await asWindows(home, async () => {
       const store = new WorkBuddyCredentialStore({
         ownPath: join(home, 'own.json'),
@@ -344,6 +436,7 @@ describe('Windows default desktop path probing', () => {
         new RegExp(local.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)),
       )
       await expect(store.resolve()).rejects.toThrow(/AppData.*Local[\s\S]*AppData.*Roaming/)
+      expect(store.desktopAuthPath()).toBe(current)
     })
   })
 
@@ -363,6 +456,38 @@ describe('Windows default desktop path probing', () => {
       expect(store.desktopAuthPath()).toBe(explicit)
       void roaming
     })
+  })
+})
+
+describe('macOS default desktop path probing', () => {
+  it('probes the 5.13 home path before Application Support', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'wb-mac-'))
+    CLEANUP.push(() => rm(home, { recursive: true, force: true }))
+    const legacyDir = join(
+      home,
+      'Library',
+      'Application Support',
+      'CodeBuddyExtension',
+      'Data',
+      'Public',
+      'auth',
+    )
+    const savedPlatform = process.platform
+    fakeOs.home = home
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      expect(defaultDesktopAuthCandidates()).toEqual([
+        join(home, '.workbuddy', 'auth', 'workbuddy-desktop.info'),
+        join(legacyDir, 'workbuddy-desktop.info'),
+      ])
+      expect(desktopAuthCandidatesFor(AI_VARIANT)).toEqual([
+        join(home, '.workbuddy-ai', 'auth', 'workbuddy-desktop-ai.info'),
+        join(legacyDir, 'workbuddy-desktop-ai.info'),
+      ])
+    } finally {
+      Object.defineProperty(process, 'platform', { value: savedPlatform, configurable: true })
+      fakeOs.home = undefined
+    }
   })
 })
 
@@ -445,8 +570,10 @@ describe('WSL default desktop path probing', () => {
   it('probes the matching mounted Windows profile before the Linux paths', async () => {
     await asWsl({ home: '/home/alice' }, async () => {
       expect(defaultDesktopAuthCandidates()).toEqual([
+        join('/mnt/c/Users/alice/.workbuddy/auth/workbuddy-desktop.info'),
         join('/mnt/c/Users/alice/AppData/Local', AUTH_TAIL),
         join('/mnt/c/Users/alice/AppData/Roaming', AUTH_TAIL),
+        join('/home/alice/.workbuddy/auth/workbuddy-desktop.info'),
         join('/home/alice/.config', AUTH_TAIL),
         join('/home/alice/.local/share', AUTH_TAIL),
       ])
@@ -456,6 +583,7 @@ describe('WSL default desktop path probing', () => {
   it('probes both XDG bases on native Linux, config home before data home', async () => {
     await asLinux({ home: '/home/alice' }, async () => {
       expect(defaultDesktopAuthCandidates()).toEqual([
+        join('/home/alice/.workbuddy/auth/workbuddy-desktop.info'),
         join('/home/alice/.config', AUTH_TAIL),
         join('/home/alice/.local/share', AUTH_TAIL),
       ])
@@ -470,6 +598,7 @@ describe('WSL default desktop path probing', () => {
       },
       async () => {
         expect(defaultDesktopAuthCandidates()).toEqual([
+          join('/home/alice/.workbuddy/auth/workbuddy-desktop.info'),
           join('/custom/config', AUTH_TAIL),
           join('/custom/data', AUTH_TAIL),
         ])
@@ -484,6 +613,7 @@ describe('WSL default desktop path probing', () => {
       },
       async () => {
         expect(defaultDesktopAuthCandidates()).toEqual([
+          join('/home/alice/.workbuddy/auth/workbuddy-desktop.info'),
           join('/home/alice/.config', AUTH_TAIL),
           join('/home/alice/.local/share', AUTH_TAIL),
         ])
@@ -491,7 +621,7 @@ describe('WSL default desktop path probing', () => {
     )
   })
 
-  it('swaps only the basename for the AI variant and still honors the env override', async () => {
+  it('uses the home-scoped path and legacy basename for the AI variant, and honors the env override', async () => {
     await asLinux({ home: '/home/alice' }, async () => {
       const aiTail = join(
         'CodeBuddyExtension',
@@ -501,6 +631,7 @@ describe('WSL default desktop path probing', () => {
         'workbuddy-desktop-ai.info',
       )
       expect(desktopAuthCandidatesFor(AI_VARIANT)).toEqual([
+        join('/home/alice/.workbuddy-ai/auth/workbuddy-desktop-ai.info'),
         join('/home/alice/.config', aiTail),
         join('/home/alice/.local/share', aiTail),
       ])
@@ -599,7 +730,14 @@ describe('WSL default desktop path probing', () => {
           ownPath: join(root, 'own.json'),
           refresh: async (credential) => ({ accessToken: credential.accessToken }),
         })
-        expect(store.desktopAuthPath()).toBe(local)
+        // 5.13 probes the home-scoped directory first on every platform — in WSL that
+        // is the Windows profile's `~/.workbuddy/auth` — so the first candidate is
+        // that path; the legacy file that actually holds the credential stays a later
+        // candidate and is what the resolved-path diagnostic must name.
+        expect(store.desktopAuthPath()).toBe(
+          join(windowsProfile, '.workbuddy', 'auth', 'workbuddy-desktop.info'),
+        )
+        await expect(store.resolvedDesktopAuthPath()).resolves.toBe(local)
         await expect(store.resolve()).resolves.toMatchObject({
           accessToken: 'at',
           source: 'desktop',
@@ -618,7 +756,8 @@ describe('WSL default desktop path probing', () => {
         },
       },
       async () => {
-        expect(defaultDesktopAuthCandidates().slice(0, 2)).toEqual([
+        expect(defaultDesktopAuthCandidates().slice(0, 3)).toEqual([
+          join('/mnt/c/Users/alice/.workbuddy/auth/workbuddy-desktop.info'),
           join('/mnt/d/Users/alice/AppData/Local', AUTH_TAIL),
           join('/mnt/d/Users/alice/AppData/Roaming', AUTH_TAIL),
         ])
