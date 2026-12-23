@@ -143,8 +143,8 @@ Mechanism and trade-offs in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 The bridge reuses a prompt cache identifier per DSH session for `hy4std`, `hy4flash`, and `hy4flash-free` in both CN and Global. To disable this behavior, set `WORKBUDDY_HY4_CACHE_AFFINITY=0` before starting the host.
 
-A group without credentials does not appear. This plugin follows the **DSH 0.3.0 line** — the exact floor and
-ceiling live in `engines.dsh` in [package.json](package.json) and are deliberately not copied here.
+A group without credentials does not appear. This plugin supports the **DSH 0.3.0 and 0.4.0 host lines** — the exact range
+of each family lives in `engines.dsh` in [package.json](package.json) and is deliberately not copied here.
 Platform support, where the model catalog comes from and known gaps
 → [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 

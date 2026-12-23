@@ -54,15 +54,8 @@
 
 ## 验证快照
 
-- **[ci.yml](.github/workflows/ci.yml) 跑三平台矩阵**（ubuntu / windows / macos），每格：install → typecheck（两半体）→ build →
-  离线 shim 验证 → test（带覆盖率门槛）→ lint → format:check → check:release。
-  2026-10-01 首跑三格全绿；macOS 格上 `tests/electron-discovery.spec.ts` 不再是全跳（只剩 win32 专属那两条），
-  说明三条真 `plutil` + 真 `X_OK` 守卫真的执行了。跑没跑、绿不绿看
-  [CI 运行记录](https://github.com/dsh-plugin-lab/dsh-workbuddy-bridge/actions/workflows/ci.yml)，数字不抄。
-- 本机（Windows）实跑：`vitest` 全绿（文件数随套件增减，现跑现看）；skip 的那些是**平台专属断言**，不是缺陷 ——
-  平台矩阵就是为它们存在的：POSIX 语义那几条在 ubuntu / macOS 上真跑，打真实 `reg.exe` 的只在 Windows 上跑，
-  真 `plutil` + 真 `X_OK` 的只在 macOS 上跑
-- 链接校验 0 errors、0 warnings（文件与链接计数随文档增删变，不抄）
+- 结果**现跑现看**：[ci.yml](.github/workflows/ci.yml) 跑三平台矩阵（ubuntu / windows / macos：install → typecheck → build → 离线 shim → test → lint → format:check → check:release），跑没跑、绿不绿看[CI 运行记录](https://github.com/dsh-plugin-lab/dsh-workbuddy-bridge/actions/workflows/ci.yml)。
+- 本机 Windows 上 `vitest` 里 skip 的是**平台专属断言**（POSIX 权限/语义在 ubuntu/macOS 跑，真 `reg.exe` 只在 Windows，真 `plutil`/`X_OK` 只在 macOS），不是缺陷；文档改动后跑链接校验与 `git diff --check`（均不抄计数）。
 
 ## 待办
 
@@ -87,44 +80,10 @@
 
 ## 活跃坑
 
-- **`pnpm update` 抬不动宿主族的预发布 rc —— 而且失败是静默的**（2026-11-13 实踩，抬到 0.2.2-rc.2）：
-  声明区间早就覆盖新线，但 `pnpm update` 一条都不动、`git diff` 为空、也没报错。三个原因要分开看：
-  ① **peer 卡口**：新 rc 往往要求更高的 `cordis`（`~4.1.0`）与 `schemastery`（`~3.19.0`），本仓声明的是旧线时
-  pnpm 宁可保留旧族也不选新族 —— 先把这两个抬到新 rc 要求的线，族才动得起来；
-  ② **跨 tuple 的预发布不自动选**：`pnpm update` 不会把 0.2.1-rc.x 换成 0.2.2-rc.x（仓外空目录里同一份区间
-  却能解析到 rc.2，差别只在锁文件），所以已锁定的版本会一直复用它；
-  ③ 因此**「锁文件」才是要改的东西**：`pnpm add -D <族>@<新 rc>` 先把它落到锁里，再把 `package.json` 的声明
-  还原成原来的族并集（`pnpm install` 会沿用锁），最后 `git diff` 应只剩 `pnpm-lock.yaml`（外加新 rc 类型要求
-  的源码改动）—— 声明面与 `engines.dsh` 一个字都不该动，`node scripts/check-declaration.mjs` 是这条的判据。
-  验收用**干净克隆 + `--frozen-lockfile`**（CI 的形状），本机装成功后还要在最外层仓的 `pnpm check` 里复跑。
-- **`11-128` 是「每字段签名计数」，判定单元会随网关升级；判据必须用拒绝率，不能用单次观测**：
-  2026-11-06 实测（CN，真实 92 KB 会话）：单句各自 200、整段 400；给首句插一个 `that` 仍 3/3 被拒；
-  **整段替换**才 0/3。同一份 body 分钟级内还会从 200 翻到 400（13:39 与 13:40 各测一次），
-  所以改写之外还有**有界重试**兜底（`GATE_RETRY_DELAYS_MS`，只重试 11-128 族）。
-  别再把 `from` 串逐句往表里加：那张逐句表**从未命中**过宿主实发文本（抓包段落过 `prepareChatBody`
-  逐字节不变）。排障先抓真实请求 —— 开关与用法见 [src/llm/README.md](src/llm/README.md)
-  （默认关；一请求一行，含 headers 与 token 指纹），判定方法与实测矩阵见
-  [.agents/notes/2026-11-06-11-128-match-unit-is-the-paragraph.md](.agents/notes/2026-11-06-11-128-match-unit-is-the-paragraph.md)。
-- **`11128` 有两个来源，先分清是哪一条**：正文里的产品名（CN）与国际版的渠道身份头组是**两件独立的事**，修复位置也不同。
-  下面这条讲前者；后者见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)「渠道身份：国际版要求 trace / conversation 头组」。
-  **国际版那条 `displayTips` 说「渠道校验」是真的**（2026-10-23 起国际网关校验客户端身份，缺 `X-Trace-ID` 与四个
-  `X-Conversation-*` 就回 `11128`，与正文无关）；把两边一律当成「提示词风控」会让排查走空。
-- **上游按提示词内容风控，产品名是敏感串；错误文案里的状态码会被宿主读成鉴权结论**：
-  2026-10-21 实测，国内网关对消息正文里出现 `DeepSeek Harness` 的请求回
-  400 / `11128`，中性化后实测 **200**（小体 197 B 与大 3 KB 两档都测过——社区流传的
-  "请求体 >1KB 才触发"不是普遍规律，别当判据）；同一天该账号还回过 403 / `11140`
-  （`displayMsg`「账号存在异常行为，已被限制使用」），那是**账号级限制，与提示词无关**，
-  插件修不了，只能申诉或换号，且实测会解除——排查时别把两者混成一条。
-  **触发点主要在 assistant 历史回显，不在 system**：只改 system 实测仍 400（压缩摘要、
-  被回放的旧回复都会带品牌串），所以清洗范围是 system / developer / assistant；
-  **user 与 tool 永远不动**（那是模型的事实依据，且实测上游不扫那里）。
-  两件事的处置都在 wire 边界与 shim：签名中性化住 `prepareChatBody()`
-  （**路径语境不碰**，真实目录名里就有这个词组）；错误文案住 `failureMessage()`
-  ——宿主 `dsh-llm-pi-ai` 用 `/\b(?:401|403)\b/` 文本匹配判 `AUTH`，
-  拼了 `(http 403)` 就会把封号/限流/参数错一律显示成「API 密钥无效」。
-  **只有 `session_dead` 允许带状态码**。
-  判据在 `tests/prepare.spec.ts` 与 `tests/shim.spec.ts`，推理与实测矩阵见
-  [.agents/notes/2026-10-21-channel-signature-and-error-text.md](.agents/notes/2026-10-21-channel-signature-and-error-text.md)。
+- **`pnpm update` 抬不动预发布的宿主 rc，而且可能静默不报错**：声明区间覆盖新线也不动（peer 卡口要求更高的 `cordis`/`schemastery`；跨 tuple 的预发布不自动选）。要换线就清锁重装或把目标版本先落到锁里；**声明面与 `engines.dsh` 同进同退**，`node scripts/check-declaration.mjs` 是判据，验收用**干净克隆 + `--frozen-lockfile`**（CI 的形状）。历史实测见 git 历史（2026-11-13）。
+- **`11-128` 是「每字段签名计数」，网关会升级——判据用拒绝率，别用单次观测**：排障先抓真实请求（开关与用法见 [src/llm/README.md](src/llm/README.md)），别往逐句表里加 `from` 串；改写之外有**有界重试**（`GATE_RETRY_DELAYS_MS`，只重试 11-128 族）。判定方法与实测矩阵见 [.agents/notes/2026-11-06-11-128-match-unit-is-the-paragraph.md](.agents/notes/2026-11-06-11-128-match-unit-is-the-paragraph.md)。
+- **`11128` 有两个来源，先分清是哪一条**：国内版是正文里的产品名，国际版是渠道身份头组（缺 `X-Trace-ID` 与四个 `X-Conversation-*` 就回 `11128`，与正文无关）——后者见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)「渠道身份：国际版要求 trace / conversation 头组」，以及 403 / `11140` 是账号级限制、与提示词无关。
+- **产品名是敏感串；错误文案里的状态码会被宿主读成鉴权结论**：`DeepSeek Harness` 出现在 system / developer / assistant（**尤其 assistant 历史回显**）会被国内网关打 400 / `11128`，**user 与 tool 永远不动**，路径语境不碰；中性化住 `prepareChatBody()`。错误文案住 `failureMessage()`，**只有 `session_dead` 允许带状态码**（宿主用 `/\b(?:401|403)\b/` 判 `AUTH`）。判据在 `tests/prepare.spec.ts` 与 `tests/shim.spec.ts`，实测矩阵见 [.agents/notes/2026-10-21-channel-signature-and-error-text.md](.agents/notes/2026-10-21-channel-signature-and-error-text.md)。
 - **`off` 只是选择器的档位名，不是 wire 拼写；两个端点都拒它**：`thinkingLevelMap.off` 必须是字符串
   （`null` 会让 Off 从选择器消失），而 pi-ai 同时拿它当"未指定档位时自动发送的值"。上游对这个字面量
   一律 400 / `11133`，国际版见 #49、国内版见 #13。所以 strip 挂在**两版共用**的 `prepareChatBody()`，
@@ -132,26 +91,9 @@
   `'none'` 不替换、不删除（`gpt-6-astra` 拒它、`kimi-k2.8-preview` 收下却忽略）；`off` 也不进探测候选
   （探测只能证明"收下"，证明不了"关掉了"）。判据与替代方案见
   [.agents/notes/2026-10-20-off-effort-strip-both-regions.md](.agents/notes/2026-10-20-off-effort-strip-both-regions.md)。
-- **宿主版本可能与 devDeps 错位**：本仓 devDeps 锁在某个宿主编译，实际运行的宿主可能更新。
-  改代码前先跑 `dsh --version` 对比 [package.json](package.json) 的 devDeps；错位可能导致编译通过但运行时崩。
-  升级 devDeps 要同步决定 `engines.dsh` 的兼容范围 —— 宿主只按它判，声明缺席才回退 peer。
-  连带一条：宿主线升级时，**宿主包的传递依赖也可能被抬**（`dsh-llm-pi-ai` 曾把 `@earendil-works/pi-ai`
-  从 `^0.85.1` 抬到 `^0.87.1`）。本仓若把它写死在旧版，pnpm 会装出**两份同名包**，
-  类型互不兼容 → 编译报「A 不能赋给 B」而两个路径都是 `node_modules`。判据：报错里出现两个
-  不同层级的 `node_modules`；处置：把本仓那份升到与宿主同源的范围。
-  核验兼容性用**仓库外**的临时目录装目标线宿主包。在仓内建目录的代价是双份的：
-  pnpm 把它当 workspace 成员，`pnpm add` 会顺带重排本仓 `node_modules`，并往 `pnpm-lock.yaml`
-  写一条 **importer** 记录 —— 目录删了记录还在，而**本机 `pnpm install` 不带 `--frozen-lockfile`，
-  会静默自愈**，只有 CI 的 frozen 模式才判红（2026-10-02 三平台齐红，失败在第一步 install）。
-  判据：`Select-String pnpm-lock.yaml '<目录名>'`；处置：`pnpm install` 重解析（别手工编辑 lockfile）。
-  **最贵的形态是「宿主删了符号而本仓照样编译」**：2026-11-13 修的就是这一种 —— 宿主在 0.2.2 的 rc 线里删掉
-  `primitives` 的 `useAnchoredPosition`，而本仓 devDeps 还停在上一版，`tsc` 全绿、测试全绿，缺陷只在浏览器里、
-  且只在这个组件真的挂载时炸（档位浮层要选中 WorkBuddy 模型才挂载 → 潜伏很久）。
-  **这类缺陷只有产物级判据能拦**；宿主的迁移指南只在它的 rc 线树里，本地检出是旧 tag，要
-  `git show <tag>:docs/upgrade-guide/…` 现读。处置是浮层改用 CSS 锚点，判据见
-  [tests/redlines.spec.ts](tests/redlines.spec.ts) 的「浮层定位走 CSS 锚点」（扫**产物**）；
-  取舍与实测几何见 [.agents/notes/2026-11-13-popover-placement-css-anchors.md](.agents/notes/2026-11-13-popover-placement-css-anchors.md)。
-  连带：**`src/` 里连注释都会进产物**，别在里面写宿主已删符号的名字（与下面 `process` 那条同型）。
+- **宿主版本可能与 devDeps 错位**：改代码前先跑 `dsh --version` 对比 [package.json](package.json) 的 devDeps；升级 devDeps 要同步决定 `engines.dsh` 的兼容范围（宿主只按它判，声明缺席才回退 peer）。宿主线升级时**传递依赖也可能被抬**（`dsh-llm-pi-ai` 曾抬 `@earendil-works/pi-ai`）：本仓写死在旧版会装出**两份同名包** → 编译报「A 不能赋给 B」；判据是报错里出现两个不同层级的 `node_modules`，处置是把本仓那份升到与宿主同源的范围。
+  核验兼容性用**仓库外**临时目录装目标线宿主包；在仓内建目录会被 pnpm 当 workspace 成员并往锁里写 importer 记录（只有 CI frozen 判红）——判据 `Select-String pnpm-lock.yaml '<目录名>'`，处置 `pnpm install` 重解析（别手改 lockfile）。
+  **最贵的形态是「宿主删了符号而本仓照样编译」**（0.2.2 删 `useAnchoredPosition` 即此型）：**只有产物级判据能拦**，宿主的迁移指南要 `git show <tag>:docs/upgrade-guide/…` 现读；先例与处置见 [tests/redlines.spec.ts](tests/redlines.spec.ts) 的「浮层定位走 CSS 锚点」与 [.agents/notes/2026-11-13-popover-placement-css-anchors.md](.agents/notes/2026-11-13-popover-placement-css-anchors.md)。连带：**`src/` 里连注释都会进产物**，别写宿主已删符号的名字（与 `process` 那条同型）。
 - **浏览器产物里不能出现 `process` 这个词，注释也不行**：`tests/redlines.spec.ts` 拿它当「内联了 React 运行时」的
   signature（2026-09-25 真机事故：整份 react-dom 被内联，顶层 `process.env.NODE_ENV` 在浏览器里抛错）。
   判据是对**整份产物**做正则，**注释同样命中** —— 而打包器会把被引用语句周围的注释一起留下。

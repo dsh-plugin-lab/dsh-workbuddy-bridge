@@ -8,10 +8,8 @@
 #   swap        —— 真的换线、真的装、真的跑测试。
 #   两者混在一起会互相遮蔽：声明面过期与代码真的跑不起来是两回事。
 #
-# 主次：**`next` 是承诺线** —— 它就是 RC 线（npm 上没有 `rc` 这个 tag，RC 版本全挂在 next 上）。
-# `engines.dsh` 与全部 peer 的区间就落在这一条线上。它红了就红、就修。
-# 第二族（旧 RC 族，有真实使用者停在那里）**没有任何 dist-tag 指向它**，所以用**版本前缀**定位，
-# 并且只记录不阻断。
+# 矩阵见下方 `strategy.matrix.include`（不在这里抄具体版本号）：每条腿验一个声明族，
+# 承诺的族都标 `blocking: true`，红了就红、就修。
 #
 # **版本号不写在这里**（会漂），要现查跑：node scripts/compat-swap.mjs check
 #
@@ -87,12 +85,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 承诺线（RC 族）：红了必须修。
-          # **这条腿也必须收窄**（2026-10-12 实测）：并集区间下，安装器会在 `latest` 指向的
+          # 承诺线的每一族：红了必须修。`line` 是 dist-tag，`only` 按版本前缀收窄到目标族。
+          # **每条腿都必须收窄**（2026-10-12 实测）：并集区间下，安装器会在 `latest` 指向的
           # 版本能满足区间时优先用它 —— 不收窄就装出**混合树**（20 个高族 + 1 个低族），
           # `verify` 报的「假绿」来自这个，而不是宿主不兼容。经过见 .agents/notes/2026-10-12-installer-picks-latest-family.md。
           - line: next
-            only: '--only 0.2.2'
+            only: '--only 0.3.0'
+            blocking: true
+          - line: alpha
+            only: '--only 0.4.0'
             blocking: true
     name: swap (${{ matrix.line }})
     steps:

@@ -27,16 +27,19 @@ import { join } from 'node:path'
 /**
  * 只换这一撮。
  * `@deepseek-ai/cordis` 与 `@deepseek-ai/schemastery` 不带 `dsh-` 前缀，
- * 天然落在替换面之外 —— 它们的 next 线比 latest 还旧，换过去等于降级。
+ * 天然落在族替换面之外 —— 它们的版本线由 `package.json` 单独声明（peer 并集、dev 钉最新族），
+ * 旧注释「它们的 next 线比 latest 还旧」已不成立（2026-12 起 next 指向预发布、更新）。
+ * **但 dev 里的伴随包按目标宿主 `dependencies` 改钉**（只改 dev，peer 不动）：
+ * 旧族 swap 只换 dsh-* 会混装旧宿主包 + 新族 cordis/schemastery；见 applyCompanions。
  */
 const PREFIX = '@deepseek-ai/dsh-'
 
 /**
  * 宿主本体：它在 `engines.dsh` 里，不在任何依赖段。
  *
- * **`engines.dsh` 必须与受管包一起换** —— 红线（test/redlines.test.ts 的「每个
+ * **`engines.dsh` 必须与受管包一起换** —— 红线（tests/redlines.spec.ts 的「每个
  * `@deepseek-ai/dsh-*` 区间与 `engines.dsh` 逐字相同」）要求两者逐字相同。
- * 换版只动依赖段时，swap 之后 23 处全变成新线版本而 `engines.dsh` 留在旧线，
+ * 换版只动依赖段时，swap 之后依赖段全变成新线版本而 `engines.dsh` 留在旧线，
  * 那条红线**必然红**，与宿主兼不兼容无关 —— 每周 next 线往前推一个补丁位就触发一次，
  * 且红的恰好是会掩盖真正不兼容点的那一条（2026-10-05 那轮实测，见 .agents/notes/）。
  *
@@ -157,6 +160,60 @@ const USAGE = `用法：
 
 const tagsCache = new Map()
 const versionsCache = new Map()
+const companionCache = new Map()
+
+/**
+ * 读宿主本体某个版本的 `dependencies` 里点名的伴随包（非 `dsh-` 的 `@deepseek-ai/*`）。
+ *
+ * 0.4 线宿主点名 `@deepseek-ai/cordis: ~4.2.2-alpha.3`、`@deepseek-ai/schemastery: ~3.20.2-alpha.3`，
+ * 0.3 线点名它们的稳定线。区间从宿主清单现读，不在脚本里写死版本号。
+ *
+ * @param {string} hostVersion - 宿主本体版本（如 `0.4.0-alpha.1`）。
+ * @returns {Promise<Record<string, string>>} 伴随包名到宿主给的区间。
+ */
+async function hostCompanionRanges(hostVersion) {
+  if (companionCache.has(hostVersion)) return companionCache.get(hostVersion)
+  const response = await fetch(
+    `https://registry.npmjs.org/${encodeURIComponent(HOST_PACKAGE)}/${encodeURIComponent(hostVersion)}`,
+    { headers: { accept: 'application/json' } },
+  )
+  if (!response.ok) {
+    throw new Error(`registry 查 ${HOST_PACKAGE}@${hostVersion} 回了 ${response.status}`)
+  }
+  const body = await response.json()
+  const ranges = {}
+  for (const [name, range] of Object.entries(body.dependencies ?? {})) {
+    if (typeof range !== 'string') continue
+    if (!name.startsWith('@deepseek-ai/') || name.startsWith(PREFIX)) continue
+    ranges[name] = range
+  }
+  companionCache.set(hostVersion, ranges)
+  return ranges
+}
+
+/**
+ * 把 `devDependencies` 里伴随包的区间改写成宿主 dependencies 给的区间。
+ *
+ * 只动 devDependencies 里非 `dsh-` 前缀的 `@deepseek-ai/*`；peer 不动（并集是兼容承诺），
+ * 宿主没点名的包不动。抽成纯函数是为了 selftest 能离线执行。
+ *
+ * @param {Record<string, any>} manifest - 待改写的 package.json（就地修改）。
+ * @param {Record<string, string> | undefined} companionRanges - 宿主 dependencies 里的伴随包区间。
+ * @returns {number} 实际改写的处数。
+ */
+function applyCompanions(manifest, companionRanges) {
+  let touched = 0
+  const dev = manifest.devDependencies
+  if (!dev || !companionRanges) return 0
+  for (const [name, range] of Object.entries(companionRanges)) {
+    if (!name.startsWith('@deepseek-ai/') || name.startsWith(PREFIX)) continue
+    if (!(name in dev) || dev[name] === range) continue
+    console.log(`devDependencies：${name} ${dev[name]} → ${range}（随宿主 dependencies）`)
+    dev[name] = range
+    touched += 1
+  }
+  return touched
+}
 
 /** 从 npm registry 读一个包的 dist-tags。用 HTTP 而不是 `npm view`：不依赖 shell，也更快。 */
 async function distTags(name) {
@@ -285,9 +342,10 @@ async function check() {
  * @param hostVersion - 宿主本体在目标线上的版本；用于换 `engines.dsh`。
  * @param dropPrefix - 要显式删掉的族前缀（`--drop`），无则undefined。
  * @param onlyPrefix - 要**只保留**的族前缀（`--only`，测低族时临时收窄），无则 undefined。
+ * @param companionRanges - 宿主 dependencies 给的伴随包区间（只改 dev）。
  * @returns 实际改写的处数（0 = 已经是目标线）。
  */
-function applyPlan(manifest, plan, hostVersion, dropPrefix, onlyPrefix) {
+function applyPlan(manifest, plan, hostVersion, dropPrefix, onlyPrefix, companionRanges) {
   let touched = 0
 
   /**
@@ -349,6 +407,8 @@ function applyPlan(manifest, plan, hostVersion, dropPrefix, onlyPrefix) {
     manifest.engines.dsh = host.next
     touched += 1
   }
+  // 伴随包：dev 跟着宿主 dependencies 走（peer 不动）。
+  touched += applyCompanions(manifest, companionRanges)
   return touched
 }
 
@@ -380,7 +440,8 @@ async function swap(line, dropPrefix, onlyPrefix) {
     throw new Error(`宿主本体 ${HOST_PACKAGE} 在 ${line} 线上没有版本（engines.dsh 无从换起）`)
   }
 
-  const touched = applyPlan(manifest, plan, hostVersion, dropPrefix, onlyPrefix)
+  const companionRanges = await hostCompanionRanges(hostVersion)
+  const touched = applyPlan(manifest, plan, hostVersion, dropPrefix, onlyPrefix, companionRanges)
 
   if (touched === 0) {
     console.log(`已经是 ${line} 线的版本，package.json 未改动。`)
@@ -503,7 +564,8 @@ async function verify(line) {
 /**
  * 换版保形的自检表。
  *
- * 它是可执行的断言，不是散文：`test/compat-swap.test.ts` 跑这个子命令并要求退出码 0。
+ * 它是可执行的断言，不是散文：`node scripts/compat-swap.mjs selftest` 须退出 0。
+ * （旧注释写 `test/compat-swap.test.ts` 跑它 —— 那个文件不存在；目前没有 spec 自动调用，待补测。）
  * 为什么值得单独有：`swap` 会改 package.json，而它曾经无条件写回 `^` ——
  * 那样的错在**每周巡检**里才发作一次，等看见 diff 时形状早就漂了。
  * @returns 0 = 全部符合预期；1 = 有不符合的。
@@ -695,6 +757,57 @@ function selftest() {
     passes += 1
   } else {
     console.log('FAIL  --only 前缀无匹配族时没有抛错 —— 守卫没响')
+    failed += 1
+  }
+
+  // 伴随包：swap 到某一族时，dev 里的非 dsh 官方包随宿主 dependencies 改钉；peer 与无关包不动。
+  const companionTarget = {
+    engines: { dsh: '^0.3.0-rc.1 || ^0.4.0-alpha.1' },
+    peerDependencies: {
+      '@deepseek-ai/dsh-tools': '^0.3.0-rc.1 || ^0.4.0-alpha.1',
+      '@deepseek-ai/cordis': '^4.2.0 || ~4.2.2-alpha.3',
+    },
+    devDependencies: {
+      '@deepseek-ai/dsh-tools': '^0.3.0-rc.1 || ^0.4.0-alpha.1',
+      '@deepseek-ai/cordis': '~4.2.2-alpha.3',
+      '@earendil-works/pi-ai': '^1.11.0',
+    },
+  }
+  const companionTouched = applyPlan(
+    companionTarget,
+    [{ name: '@deepseek-ai/dsh-tools', version: '0.3.0-rc.5' }],
+    '0.3.0-rc.5',
+    undefined,
+    '0.3.0',
+    { '@deepseek-ai/cordis': '~4.2.1' },
+  )
+  if (
+    companionTouched === 4 &&
+    companionTarget.devDependencies['@deepseek-ai/cordis'] === '~4.2.1' &&
+    companionTarget.peerDependencies['@deepseek-ai/cordis'] === '^4.2.0 || ~4.2.2-alpha.3' &&
+    companionTarget.devDependencies['@earendil-works/pi-ai'] === '^1.11.0'
+  ) {
+    console.log('PASS  swap 到旧族时 dev 伴随包随宿主 dependencies 改钉（peer 与 pi-ai 不动）')
+    passes += 1
+  } else {
+    console.log(`FAIL  伴随包改钉不对：${JSON.stringify(companionTarget)}`)
+    failed += 1
+  }
+  // 反向控制：宿主没点名的伴随包 / 非字符串区间不动、不炸。
+  const untouched = {
+    devDependencies: {
+      '@deepseek-ai/cordis': '~4.2.2-alpha.3',
+      '@earendil-works/pi-ai': '^1.11.0',
+    },
+  }
+  if (
+    applyCompanions(untouched, { '@deepseek-ai/cordis': '~4.2.2-alpha.3' }) === 0 &&
+    untouched.devDependencies['@earendil-works/pi-ai'] === '^1.11.0'
+  ) {
+    console.log('PASS  伴随包已是宿主区间时是空操作，宿主没点名的包不动')
+    passes += 1
+  } else {
+    console.log('FAIL  伴随包空操作/过滤不对')
     failed += 1
   }
 
