@@ -29,6 +29,27 @@ function read(path: string): string {
   return readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 }
 
+/**
+ * peer / dev 版本漂移：`@deepseek-ai/dsh-*` 平台包与其余 peer 必须逐字相等；
+ * 非 `dsh-` 前缀的官方包（cordis / schemastery 等）是有意的例外 —— peer 是跨宿主线的
+ * 兼容承诺（并集），dev 是本仓验证的那条线（并集最后一族，按字面）。
+ * 理由：pnpm 对并集总选稳定版，dev 写并集就装不到 0.4 所需的 alpha 线。
+ */
+function peerDevDrift(peers: Record<string, string>, devs: Record<string, string>): string[] {
+  return Object.keys(peers)
+    .filter((name) => devs[name] !== undefined)
+    .filter((name) => {
+      const peer = peers[name] ?? ''
+      const dev = devs[name] ?? ''
+      const isOtherOfficial =
+        name.startsWith('@deepseek-ai/') && !name.startsWith('@deepseek-ai/dsh-')
+      if (!isOtherOfficial) return dev !== peer
+      if (!peer.includes('||')) return true
+      const lastFamily = peer.split('||').at(-1)?.trim()
+      return dev !== lastFamily
+    })
+}
+
 describe('依赖分层', () => {
   it('@deepseek-ai/* 绝不进 dependencies', () => {
     const deps = (pkg as { dependencies?: Record<string, string> }).dependencies ?? {}
@@ -42,7 +63,7 @@ describe('依赖分层', () => {
     expect(missing).toEqual([])
   })
 
-  it('每个 peer 的版本必须与同名 dev 的版本逐字相等', () => {
+  it('每个 peer 的版本必须与同名 dev 对齐（dsh 平台包逐字相等）', () => {
     // 组织判据「peer and dev versions must agree」的执行体。两边一旦漂开，本机装出来参与
     // 编译与测试的版本，和声明给宿主的那一个就不是同一个 —— 类型检查于是对着另一棵树假绿。
     // 2026-10-20 实测三处漂移（@deepseek-ai/cordis、@deepseek-ai/schemastery、react-dom），
@@ -55,17 +76,49 @@ describe('依赖分层', () => {
     // `engines.dsh` 单独决定（自 0.2.1-alpha.4 起，包声明了 `engines.dsh` 就只按它判，
     // `@deepseek-ai/dsh*` 的 peer 区间不参与判定，见宿主 plugin-compatibility.ts）。
     // 「peer 决定可装性」是 0.2.1-alpha.4 之前的规则，本条判据不从那里取理由。
-    const peers = Object.keys(pkg.peerDependencies)
+    //
+    // **有意的例外（只对非 `dsh-` 前缀的官方包）**：peer 是跨宿主线的兼容承诺（并集）；
+    // dev 是本仓验证的那条线（最新族）。pnpm 对并集总选稳定版，写并集就装不到 0.4 所需的
+    // alpha 线。所以这些包的断言是「peer 是并集，且 dev 等于并集最后一族（按字面）」——
+    // dev 少了 `||` 前缀那一段，是为了把本地验证树钉在最新族，不是放宽到不检查。
+    // `@deepseek-ai/dsh-*` 与其余 peer 仍要求逐字相等。
     // 自检：peer 清单为空时下面那条断言恒为真 —— 那是「判据没跑到」，不是「判据通过」。
-    expect(peers.length).toBeGreaterThan(0)
-    const drift = peers
-      .filter((name) => pkg.devDependencies[name] !== undefined)
-      .filter((name) => pkg.devDependencies[name] !== pkg.peerDependencies[name])
-      .map(
+    expect(Object.keys(pkg.peerDependencies).length).toBeGreaterThan(0)
+    const drift = peerDevDrift(pkg.peerDependencies, pkg.devDependencies)
+    expect(
+      drift.map(
         (name) =>
           `${name}: peer "${pkg.peerDependencies[name]}" dev "${pkg.devDependencies[name]}"`,
-      )
-    expect(drift).toEqual([])
+      ),
+    ).toEqual([])
+  })
+
+  it('peer/dev 对齐判据有牙齿：dsh 平台包必须逐字相等，其他官方包必须留并集且 dev 等于最后一族', () => {
+    // 只对「非 dsh 官方包」放行的规则不能顺手放行 dsh 平台包，也不能放行 dev 漂到别的族。
+    expect(
+      peerDevDrift(
+        { '@deepseek-ai/dsh-llm': '^0.3.0-rc.1 || ^0.4.0-alpha.1' },
+        { '@deepseek-ai/dsh-llm': '^0.4.0-alpha.1' },
+      ),
+    ).toEqual(['@deepseek-ai/dsh-llm'])
+    expect(
+      peerDevDrift(
+        { '@deepseek-ai/cordis': '^4.2.0 || ~4.2.2-alpha.3' },
+        { '@deepseek-ai/cordis': '~4.2.2-alpha.3' },
+      ),
+    ).toEqual([])
+    expect(
+      peerDevDrift({ '@deepseek-ai/cordis': '^4.2.0' }, { '@deepseek-ai/cordis': '^4.2.0' }),
+    ).toEqual(['@deepseek-ai/cordis'])
+    expect(
+      peerDevDrift(
+        { '@deepseek-ai/schemastery': '^3.20.0 || ~3.20.2-alpha.3' },
+        { '@deepseek-ai/schemastery': '~3.20.0' },
+      ),
+    ).toEqual(['@deepseek-ai/schemastery'])
+    expect(peerDevDrift({ 'react-dom': '^19.3.1' }, { 'react-dom': '^19.2.0' })).toEqual([
+      'react-dom',
+    ])
   })
 
   it('dsh 平台包的 peer 与 dev 都必须能读出一个下限', () => {

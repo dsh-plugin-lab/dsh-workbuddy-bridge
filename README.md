@@ -130,7 +130,7 @@ WorkBuddy 接口不保证档位信息可靠——有的模型**接受** `reasoni
 
 国内版和国际版的 `hy4std`、`hy4flash`、`hy4flash-free` 默认按 DSH 会话复用提示词缓存标识。排障时，在启动宿主前设置 `WORKBUDDY_HY4_CACHE_AFFINITY=0` 可关闭此行为。
 
-无凭据的分组不显示。本插件跟的是 **DSH 0.3.0 线**（下限与上限的精确值见 [package.json](package.json) 的 `engines.dsh`，
+无凭据的分组不显示。本插件兼容 **DSH 0.3.0 与 0.4.0 两条宿主线**（每个族的精确区间见 [package.json](package.json) 的 `engines.dsh`，
 此处不复制会漂的值）。平台支持、模型清单从哪来与已知缺口
 → [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。
 

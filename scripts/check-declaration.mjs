@@ -2,8 +2,8 @@
 /**
  * 声明面检查：只读 `package.json` 的声明区间 + 问 npm，回答「我们声明的范围还罩不罩得住」。
  *
- * 判据：**声明的区间必须能覆盖我们告诉用户去装的那条线**（README 的「版本兼容」章节点名的那条
- * dist-tag 线，本文件用 TRACKED_LINE 记着）。覆盖不到就是红。
+ * 判据：**声明的区间必须能覆盖我们告诉用户去装的那些线**（README 的「兼容与限制」章节指向
+ * package.json 的 engines.dsh；本文件用 TRACKED_LINES 记着要判的 dist-tag 线）。覆盖不到就是红。
  *
  * 为什么单独成一步：它只读文件与 registry，几十秒出结果；与「换到那条线上还构不构得出来」
  * 是两件事，混在一起会互相遮蔽。所以本脚本**不装任何依赖**，只问 npm。
@@ -40,16 +40,19 @@ export const TRACKED_LINE = 'next'
 /**
  * 巡检要判的**全部目标线**：声明面承诺了哪几族，这里就得判哪几族。
  *
- * 为什么不是只判一条：声明面是**四族并集**（0.1.7-rc / 0.2.0-rc / 0.2.1-rc / 0.2.2-rc），
- * 只判其中一条等于「声明了却没验」—— 另外两族烂掉也没有任何判据会红，
+ * 为什么不是只判一条：声明面是**多族并集**（覆盖哪些族以 package.json 的 engines.dsh 为准），
+ * 只判其中一条等于「声明了却没验」—— 另外几族烂掉也没有任何判据会红，
  * 那正是姊妹仓 2026-10-19 修掉的「假绿」同类问题。
  *
- * 前一条是 dist-tag（`next` 指向当前承诺线）；后两条用**版本前缀**定位族 ——
- * 实测没有任何 dist-tag 指向 0.1.7-rc / 0.2.0-rc（现查 `npm view <包> dist-tags`）。
+ * 这里列的每条目标线都用 dist-tag 定位（`next` / `alpha`，现查 `npm view <包> dist-tags`）；
+ * 需要按版本前缀定位族时可写 `{ line: '0.4.0', kind: 'prefix' }`。
  *
  * @type {{ line: string, kind: 'tag' | 'prefix' }[]}
  */
-export const TRACKED_LINES = [{ line: 'next', kind: 'tag' }]
+export const TRACKED_LINES = [
+  { line: 'next', kind: 'tag' },
+  { line: 'alpha', kind: 'tag' },
+]
 
 /** 声明面里的宿主本体：`engines.dsh` 描述的就是它。 */
 const HOST_PACKAGE = '@deepseek-ai/dsh'
@@ -244,7 +247,7 @@ async function check(only) {
   const primary = targets[0].line
   if (hostTags.latest !== undefined && hostTags.latest !== hostTags[primary]) {
     console.log(
-      `[NOTE] ${HOST_PACKAGE} latest=${hostTags.latest} differs from next=${hostTags.next}; the judgement is on the declared lines.`,
+      `[NOTE] ${HOST_PACKAGE} latest=${hostTags.latest} differs from ${primary}=${hostTags[primary]}; the judgement is on the declared lines.`,
     )
   }
 

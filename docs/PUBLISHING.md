@@ -8,7 +8,7 @@
 
 1. **版本线一致**：[package.json](../package.json) 的 `version`、构建注入的 `__DSH_WORKBUDDY_VERSION__`（由 `src/version.ts` 导出为 `WORKBUDDY_BRIDGE_VERSION`）、`lib/` 产物的内置版本三者必须一致。
    - 三者由 `tests/version.spec.ts` 兜底；产物那一条要求**先 `build` 再 `test`**（顺序反了会红，这是刻意的）。
-2. **全量检查**：`pnpm check`（= `typecheck` + `build` + `test`，命令原文见 [package.json](../package.json) 的 `scripts`）。
+2. **全量检查**：`pnpm check`（CI 的每一步 + `check:release`，命令原文见 [package.json](../package.json) 的 `scripts`）。
    - HY4 缓存回归用例使用本地 shim 和模拟上游核对国内外两版的会话标识。两版 `hy4flash` 和国际版 `hy4std` 的实测对照随关联 PR 记录。历史命中率对照见 [#47](https://github.com/dsh-plugin-lab/dsh-workbuddy-bridge/issues/47)。
 3. **文档同步**：改了对外可见行为（配置项、工具/模型面、安装命令、版本对应表）→ 同一次改动内同步 [README.md](../README.md) 与 [README_en.md](../README_en.md)（**两份必同改**）。
 4. **链接与格式**：跑一次链接校验（见 [AGENTS.md](../AGENTS.md) 的常用命令），确保 `docs/` 与子树双件没有断链。
@@ -75,10 +75,12 @@
 
 ## 与 DSH 核心的版本对应
 
-**每个插件版本只支持一段 DSH 核心**，不匹配的组合会让 DSH 启动失败。
+**插件版本声明的 DSH 核心族就是它承诺兼容的范围**，不匹配的组合会让 DSH 启动失败。
 
 - **声明面的唯一真源是 [package.json](../package.json)**：`engines.dsh` 与全部 `@deepseek-ai/dsh-*` 声明**逐字相同**（同一个区间串，含运算符与上限）。本文与门面都不重抄那个值。
 - **声明面按族（`||`）枚举**，覆盖哪些族以 [package.json](../package.json) 为准；宿主换线时，同一次改动内改写 `engines.dsh` 与全部 `@deepseek-ai/dsh-*`，并同步 [README.md](../README.md) 的「兼容与已知限制」一节（中英两份）。**本仓不提供跨代兼容层**。
+- **非 `dsh-` 的官方包（`cordis` / `schemastery` 等）**：`peerDependencies` 写跨宿主线的并集（兼容承诺），`devDependencies` 钉到本仓验证的那条线（最新族）—— pnpm 对并集总选稳定版，dev 写并集就装不到新版 alpha 线。红线（`tests/redlines.spec.ts` 的依赖分层）只对这一类留例外：peer 须为并集，dev 须等于并集最后一族（按字面）。
+- **`@earendil-works/pi-ai`** 与宿主 `dsh-llm-pi-ai` 声明的区间同源（现查宿主的 `package.json`），避免装出两份同名包。
 - 判断「声明还罩不罩得住被跟的那条线」用 `node scripts/check-declaration.mjs`（问 npm：声明的区间匹配到哪些版本，被跟的那条线在不在里面）。`pnpm run check:release` 不回答这个 —— 它只比对 peer 与 `engines.dsh` 的**下限自洽**（同一件事别写两个值），不判覆盖。
 
 ## 本地开发装法（link:）

@@ -27,16 +27,17 @@ import { join } from 'node:path'
 /**
  * 只换这一撮。
  * `@deepseek-ai/cordis` 与 `@deepseek-ai/schemastery` 不带 `dsh-` 前缀，
- * 天然落在替换面之外 —— 它们的 next 线比 latest 还旧，换过去等于降级。
+ * 天然落在替换面之外 —— 它们的版本线由 `package.json` 单独声明（peer 并集、dev 钉最新族），
+ * 不由本脚本换。旧注释「它们的 next 线比 latest 还旧」已不成立（2026-12 起 next 指向预发布、更新）。
  */
 const PREFIX = '@deepseek-ai/dsh-'
 
 /**
  * 宿主本体：它在 `engines.dsh` 里，不在任何依赖段。
  *
- * **`engines.dsh` 必须与受管包一起换** —— 红线（test/redlines.test.ts 的「每个
+ * **`engines.dsh` 必须与受管包一起换** —— 红线（tests/redlines.spec.ts 的「每个
  * `@deepseek-ai/dsh-*` 区间与 `engines.dsh` 逐字相同」）要求两者逐字相同。
- * 换版只动依赖段时，swap 之后 23 处全变成新线版本而 `engines.dsh` 留在旧线，
+ * 换版只动依赖段时，swap 之后依赖段全变成新线版本而 `engines.dsh` 留在旧线，
  * 那条红线**必然红**，与宿主兼不兼容无关 —— 每周 next 线往前推一个补丁位就触发一次，
  * 且红的恰好是会掩盖真正不兼容点的那一条（2026-10-05 那轮实测，见 .agents/notes/）。
  *
@@ -503,7 +504,8 @@ async function verify(line) {
 /**
  * 换版保形的自检表。
  *
- * 它是可执行的断言，不是散文：`test/compat-swap.test.ts` 跑这个子命令并要求退出码 0。
+ * 它是可执行的断言，不是散文：`node scripts/compat-swap.mjs selftest` 须退出 0。
+ * （旧注释写 `test/compat-swap.test.ts` 跑它 —— 那个文件不存在；目前没有 spec 自动调用，待补测。）
  * 为什么值得单独有：`swap` 会改 package.json，而它曾经无条件写回 `^` ——
  * 那样的错在**每周巡检**里才发作一次，等看见 diff 时形状早就漂了。
  * @returns 0 = 全部符合预期；1 = 有不符合的。
