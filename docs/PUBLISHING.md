@@ -79,7 +79,7 @@
 
 - **声明面的唯一真源是 [package.json](../package.json)**：`engines.dsh` 与全部 `@deepseek-ai/dsh-*` 声明**逐字相同**（同一个区间串，含运算符与上限）。本文与门面都不重抄那个值。
 - **声明面按族（`||`）枚举**，覆盖哪些族以 [package.json](../package.json) 为准；宿主换线时，同一次改动内改写 `engines.dsh` 与全部 `@deepseek-ai/dsh-*`，并同步 [README.md](../README.md) 的「兼容与已知限制」一节（中英两份）。**本仓不提供跨代兼容层**。
-- **非 `dsh-` 的官方包（`cordis` / `schemastery` 等）**：`peerDependencies` 写跨宿主线的并集（兼容承诺），`devDependencies` 钉到本仓验证的那条线（最新族）—— pnpm 对并集总选稳定版，dev 写并集就装不到新版 alpha 线。红线（`tests/redlines.spec.ts` 的依赖分层）只对这一类留例外：peer 须为并集，dev 须等于并集最后一族（按字面）。
+- **非 `dsh-` 的官方包（`cordis` / `schemastery` 等）**：`peerDependencies` 写跨宿主线的并集（兼容承诺），`devDependencies` 钉到本仓验证的那条线（单值）—— pnpm 对并集总选稳定版，dev 写并集就装不到新版 alpha 线。compat 换线时 `scripts/compat-swap.mjs swap` 会读目标宿主版本的 `dependencies`，把 dev 里的伴随包改钉到宿主声明的区间（peer 不动）。红线（`tests/redlines.spec.ts` 的依赖分层）只对这一类留例外：peer 须为并集、dev 单值，且 dev 被 peer 并集的恰好一族覆盖。
 - **`@earendil-works/pi-ai`** 与宿主 `dsh-llm-pi-ai` 声明的区间同源（现查宿主的 `package.json`），避免装出两份同名包。
 - 判断「声明还罩不罩得住被跟的那条线」用 `node scripts/check-declaration.mjs`（问 npm：声明的区间匹配到哪些版本，被跟的那条线在不在里面）。`pnpm run check:release` 不回答这个 —— 它只比对 peer 与 `engines.dsh` 的**下限自洽**（同一件事别写两个值），不判覆盖。
 

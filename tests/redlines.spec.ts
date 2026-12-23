@@ -32,8 +32,13 @@ function read(path: string): string {
 /**
  * peer / dev 版本漂移：`@deepseek-ai/dsh-*` 平台包与其余 peer 必须逐字相等；
  * 非 `dsh-` 前缀的官方包（cordis / schemastery 等）是有意的例外 —— peer 是跨宿主线的
- * 兼容承诺（并集），dev 是本仓验证的那条线（并集最后一族，按字面）。
- * 理由：pnpm 对并集总选稳定版，dev 写并集就装不到 0.4 所需的 alpha 线。
+ * 兼容承诺（并集），dev 是本仓验证的那条线（单值区间）。理由：pnpm 对并集总选稳定版，
+ * dev 写并集就装不到 0.4 所需的 alpha 线。
+ *
+ * 判据分两面：
+ *   - `peerDevDrift`：`dsh-*` 与其余 peer 逐字相等；其他官方包必须留并集、dev 单值。
+ *   - `devFitsPeer`：dev 的单值区间（^ / ~）必须被 peer 并集的**恰好一族**覆盖
+ *     （compat-swap 换到旧族时会把 dev 伴随包改钉成宿主 dependencies 给的区间，peer 不动）。
  */
 function peerDevDrift(peers: Record<string, string>, devs: Record<string, string>): string[] {
   return Object.keys(peers)
@@ -45,9 +50,80 @@ function peerDevDrift(peers: Record<string, string>, devs: Record<string, string
         name.startsWith('@deepseek-ai/') && !name.startsWith('@deepseek-ai/dsh-')
       if (!isOtherOfficial) return dev !== peer
       if (!peer.includes('||')) return true
-      const lastFamily = peer.split('||').at(-1)?.trim()
-      return dev !== lastFamily
+      return dev.includes('||')
     })
+}
+
+/** 解析 `^x.y.z` / `~x.y.z`（可带预发布段）成 `[lower, upper)` 两个版本串；认不出抛错。 */
+function rangeBounds(range: string): { lower: string; upper: string; pre: string } {
+  const match = /^([~^])(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(range.trim())
+  if (match === null) throw new Error(`无法解析的区间：${range}`)
+  const op = match[1]!
+  const [x, y, z] = [Number(match[2]), Number(match[3]), Number(match[4])]
+  const pre = match[5] ?? ''
+  const lower = `${x}.${y}.${z}${pre === '' ? '' : `-${pre}`}`
+  if (op === '~') return { lower, upper: `${x}.${y + 1}.0-0`, pre }
+  if (x > 0) return { lower, upper: `${x + 1}.0.0-0`, pre }
+  if (y > 0) return { lower, upper: `0.${y + 1}.0-0`, pre }
+  return { lower, upper: `0.0.${z + 1}-0`, pre }
+}
+
+/** 版本比较（三段数字 + 预发布段，规则同 semver）。 */
+function cmpVersion(a: string, b: string): number {
+  const parse = (text: string): { core: number[]; pre: string[] } => {
+    const [core = '', pre = ''] = text.split('-', 2)
+    return { core: core.split('.').map(Number), pre: pre === '' ? [] : pre.split('.') }
+  }
+  const pa = parse(a)
+  const pb = parse(b)
+  for (let i = 0; i < 3; i += 1) {
+    const d = (pa.core[i] ?? 0) - (pb.core[i] ?? 0)
+    if (d !== 0) return d
+  }
+  if (pa.pre.length === 0 && pb.pre.length === 0) return 0
+  if (pa.pre.length === 0) return 1
+  if (pb.pre.length === 0) return -1
+  for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i += 1) {
+    const x = pa.pre[i]
+    const y = pb.pre[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    if (x === y) continue
+    const xn = /^\d+$/.test(x)
+    const yn = /^\d+$/.test(y)
+    if (xn && yn) return Number(x) - Number(y)
+    if (xn !== yn) return xn ? -1 : 1
+    return x < y ? -1 : 1
+  }
+  return 0
+}
+
+/** dev 这一条单值区间被 peer 并集的几族区间覆盖（含预发布元组约束）。 */
+function devFitsPeer(peer: string, dev: string): number {
+  let d: { lower: string; upper: string; pre: string }
+  try {
+    d = rangeBounds(dev)
+  } catch {
+    return 0
+  }
+  return peer
+    .split('||')
+    .map((branch) => branch.trim())
+    .filter((branch) => branch !== '')
+    .filter((branch) => {
+      let b: { lower: string; upper: string; pre: string }
+      try {
+        b = rangeBounds(branch)
+      } catch {
+        return false
+      }
+      if (d.pre !== '') {
+        const dm = d.lower.split('-')[0]
+        const [bm, bp] = [b.lower.split('-')[0], b.lower.split('-')[1]]
+        if (bm !== dm || bp === undefined) return false
+      }
+      return cmpVersion(b.lower, d.lower) <= 0 && cmpVersion(d.upper, b.upper) <= 0
+    }).length
 }
 
 describe('依赖分层', () => {
@@ -78,9 +154,9 @@ describe('依赖分层', () => {
     // 「peer 决定可装性」是 0.2.1-alpha.4 之前的规则，本条判据不从那里取理由。
     //
     // **有意的例外（只对非 `dsh-` 前缀的官方包）**：peer 是跨宿主线的兼容承诺（并集）；
-    // dev 是本仓验证的那条线（最新族）。pnpm 对并集总选稳定版，写并集就装不到 0.4 所需的
-    // alpha 线。所以这些包的断言是「peer 是并集，且 dev 等于并集最后一族（按字面）」——
-    // dev 少了 `||` 前缀那一段，是为了把本地验证树钉在最新族，不是放宽到不检查。
+    // dev 是本仓验证的那条线（单值区间）。pnpm 对并集总选稳定版，写并集就装不到 0.4 所需的
+    // alpha 线。所以这些包的断言是「peer 是并集、dev 单值、且 dev 被 peer 并集恰好一族覆盖」
+    // —— compat 换到旧族时 dev 随宿主 dependencies 改钉（compat-swap.mjs），peer 不动。
     // `@deepseek-ai/dsh-*` 与其余 peer 仍要求逐字相等。
     // 自检：peer 清单为空时下面那条断言恒为真 —— 那是「判据没跑到」，不是「判据通过」。
     expect(Object.keys(pkg.peerDependencies).length).toBeGreaterThan(0)
@@ -91,9 +167,16 @@ describe('依赖分层', () => {
           `${name}: peer "${pkg.peerDependencies[name]}" dev "${pkg.devDependencies[name]}"`,
       ),
     ).toEqual([])
+    const uncovered = Object.entries(pkg.peerDependencies).filter(
+      ([name]) =>
+        name.startsWith('@deepseek-ai/') &&
+        !name.startsWith('@deepseek-ai/dsh-') &&
+        devFitsPeer(pkg.peerDependencies[name] ?? '', pkg.devDependencies[name] ?? '') !== 1,
+    )
+    expect(uncovered.map(([name]) => name)).toEqual([])
   })
 
-  it('peer/dev 对齐判据有牙齿：dsh 平台包必须逐字相等，其他官方包必须留并集且 dev 等于最后一族', () => {
+  it('peer/dev 对齐判据有牙齿：dsh 平台包必须逐字相等，其他官方包必须留并集且 dev 单值且被恰好一族覆盖', () => {
     // 只对「非 dsh 官方包」放行的规则不能顺手放行 dsh 平台包，也不能放行 dev 漂到别的族。
     expect(
       peerDevDrift(
@@ -113,12 +196,17 @@ describe('依赖分层', () => {
     expect(
       peerDevDrift(
         { '@deepseek-ai/schemastery': '^3.20.0 || ~3.20.2-alpha.3' },
-        { '@deepseek-ai/schemastery': '~3.20.0' },
+        { '@deepseek-ai/schemastery': '^3.20.0 || ~3.20.2-alpha.3' },
       ),
     ).toEqual(['@deepseek-ai/schemastery'])
     expect(peerDevDrift({ 'react-dom': '^19.3.1' }, { 'react-dom': '^19.2.0' })).toEqual([
       'react-dom',
     ])
+    // 伴随包：dev 单值被 peer 并集恰好一族覆盖才通过；换到旧族（~4.2.1）也成立，越界不成立。
+    expect(devFitsPeer('^4.2.0 || ~4.2.2-alpha.3', '~4.2.2-alpha.3')).toBe(1)
+    expect(devFitsPeer('^4.2.0 || ~4.2.2-alpha.3', '~4.2.1')).toBe(1)
+    expect(devFitsPeer('^4.2.0 || ~4.2.2-alpha.3', '~5.0.0')).toBe(0)
+    expect(devFitsPeer('^4.2.0 || ~4.2.2-alpha.3', '^4.2.0')).toBe(1)
   })
 
   it('dsh 平台包的 peer 与 dev 都必须能读出一个下限', () => {
