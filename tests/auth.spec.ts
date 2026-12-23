@@ -730,7 +730,14 @@ describe('WSL default desktop path probing', () => {
           ownPath: join(root, 'own.json'),
           refresh: async (credential) => ({ accessToken: credential.accessToken }),
         })
-        expect(store.desktopAuthPath()).toBe(local)
+        // 5.13 probes the home-scoped directory first on every platform — in WSL that
+        // is the Windows profile's `~/.workbuddy/auth` — so the first candidate is
+        // that path; the legacy file that actually holds the credential stays a later
+        // candidate and is what the resolved-path diagnostic must name.
+        expect(store.desktopAuthPath()).toBe(
+          join(windowsProfile, '.workbuddy', 'auth', 'workbuddy-desktop.info'),
+        )
+        await expect(store.resolvedDesktopAuthPath()).resolves.toBe(local)
         await expect(store.resolve()).resolves.toMatchObject({
           accessToken: 'at',
           source: 'desktop',
