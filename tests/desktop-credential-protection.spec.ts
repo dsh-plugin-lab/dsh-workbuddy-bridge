@@ -312,6 +312,70 @@ describe('at-rest key provider', () => {
     await expect(provider.protectorKeyFor(['ffffffffffffffff'])).rejects.toThrow(/does not match/)
   })
 
+  it('drops a stale key and retries once when the app was upgraded mid-session', async () => {
+    // The provider cached the old app's key; the desktop then upgraded and
+    // re-sealed its credential with a new key. A mismatch drops the cached key
+    // and the discovered binary and resolves once more.
+    const newSecret = Buffer.alloc(32, 12).toString('base64')
+    const newPayload = JSON.stringify({ version: 1, atRestSecretKey: newSecret })
+    const newKey = deriveProtectorKey(newSecret)
+    const newId = createHash('sha256').update(newKey).digest('hex').slice(0, 16)
+    const answers = [PAYLOAD_TEXT, PAYLOAD_TEXT, newPayload]
+    let calls = 0
+    const provider = new WorkBuddyAtRestKeyProvider({
+      source: async () => {
+        calls += 1
+        return answers[Math.min(calls - 1, answers.length - 1)]!
+      },
+    })
+    // Prime the cache with the old key.
+    expect(await provider.protectorKeyFor([KEY_ID])).toEqual(KEY)
+    // The source still answers the old key on the first try: the mismatch
+    // drops the cache and retries, and the retry yields the new key.
+    expect(await provider.protectorKeyFor([newId])).toEqual(newKey)
+    expect(calls).toBe(3)
+    // A foreign id still gets the one retry, then fails closed without looping.
+    await expect(provider.protectorKeyFor(['ffffffffffffffff'])).rejects.toThrow(/does not match/)
+    expect(calls).toBe(5)
+  })
+
+  it('holds only the new key in the cache after a mismatch-invalidation', async () => {
+    // Caller A starts the slow OLD-key resolution; caller B joins that same
+    // in-flight resolution, sees the OLD key, mismatches, invalidates and
+    // starts a new resolution that gets the NEW key. The cache must end up
+    // holding NEW, so a later old-id lookup is a fresh resolve, not a hit.
+    // (The cacheGeneration guard is defence-in-depth behind this ordering.)
+    const newSecret = Buffer.alloc(32, 13).toString('base64')
+    const newPayload = JSON.stringify({ version: 1, atRestSecretKey: newSecret })
+    const newKey = deriveProtectorKey(newSecret)
+    const newId = createHash('sha256').update(newKey).digest('hex').slice(0, 16)
+    let calls = 0
+    let releaseOld!: () => void
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOld = resolve
+    })
+    const provider = new WorkBuddyAtRestKeyProvider({
+      source: async () => {
+        calls += 1
+        if (calls === 1) {
+          await oldGate
+          return PAYLOAD_TEXT
+        }
+        return newPayload
+      },
+    })
+    const a = provider.protectorKeyFor([KEY_ID])
+    releaseOld()
+    const b = provider.protectorKeyFor([newId])
+    await expect(a).resolves.toEqual(KEY)
+    await expect(b).resolves.toEqual(newKey)
+    // The cache holds the NEW key: asking for the new id is an instant hit,
+    // asking for the old id is a fresh resolve that fails closed.
+    expect(await provider.protectorKeyFor([newId])).toEqual(newKey)
+    expect(calls).toBe(2)
+    await expect(provider.protectorKeyFor([KEY_ID])).rejects.toThrow(/does not match/)
+  })
+
   it('reports an unusable payload without echoing its content', async () => {
     const provider = new WorkBuddyAtRestKeyProvider({ source: async () => 'not-json-at-all' })
     await expect(provider.protectorKeyFor([KEY_ID])).rejects.toThrow(/unusable at-rest payload/)
@@ -542,7 +606,7 @@ describe('credential store with an encrypted desktop file', () => {
     await expect(unsupportedStore.resolve()).rejects.toThrow(/exists but is unreadable/)
   })
 
-  it('lets the desktop file keep identity authority over a newer own copy', async () => {
+  it('same identity: later-expiring own copy wins; differing identity: desktop file wins', async () => {
     root = await mkdtemp(join(tmpdir(), 'wb-encrypted-identity-'))
     cleanups.push(async () => {
       await rm(root, { recursive: true, force: true })
@@ -554,9 +618,8 @@ describe('credential store with an encrypted desktop file', () => {
       JSON.stringify({
         version: 1,
         credential: {
-          // Same uid as the desktop file, later expiry (the sealed fixture
-          // expires in 2030): expiry would win, and that is unchanged by
-          // encryption.
+          // Same uid as the desktop file and a later expiry (the sealed fixture
+          // expires in 2030): the later-expiring credential wins.
           accessToken: 'own-access',
           refreshToken: 'own-refresh',
           expiresAtMs: 4102444800000,

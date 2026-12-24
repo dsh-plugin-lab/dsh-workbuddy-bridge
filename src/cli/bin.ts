@@ -241,7 +241,10 @@ async function status(jsonOutput: boolean, variant: WorkBuddyVariant): Promise<n
       `${variant.displayName} Connect: signed in${authStatus.nickname === undefined ? '' : ` as ${authStatus.nickname}`}`,
       ...(expiresAt === undefined
         ? []
-        : [`Access token expires ${expiresAt} (refresh is automatic)`]),
+        : [
+            `Access token expires ${expiresAt} (` +
+              `${authStatus.source === 'desktop' ? `desktop sign-in is read-only; sign in again in the ${variant.appName} app when it expires` : 'refresh is automatic'})`,
+          ]),
       credits?.error !== undefined
         ? `Remaining credit: unavailable (${credits.error})`
         : // An uncapped quota has no balance to print; showing the placeholder 0

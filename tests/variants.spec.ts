@@ -190,14 +190,14 @@ describe('credential region separation', () => {
     expect(status.reason).toMatch(/WORKBUDDY_AI_AUTH_FILE/)
   })
 
-  it('prefers the desktop identity over an older copy for the same account', async () => {
+  it('keeps the later-expiring own copy for the same account', async () => {
     const root = await tempDir()
     const ownPath = join(root, 'own.json')
     const desktop = join(root, 'workbuddy-desktop.info')
     const now = Date.now()
     await writeFile(desktop, credentialDocument('copilot.tencent.com', 'desktop-token'))
-    // The plugin copy belongs to the *same* account but expires later: it wins,
-    // which is what makes a refresh by either side effective.
+    // The plugin copy belongs to the *same* account but expires later: it wins
+    // (it holds the rotated pair the plugin obtained before this release).
     await writeFile(
       ownPath,
       JSON.stringify({

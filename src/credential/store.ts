@@ -1,14 +1,16 @@
 /**
  * WorkBuddy credential resolution. The primary source is the WorkBuddy
  * desktop app's own auth file, read-only; a plugin-owned copy under
- * `$DSH_HOME` holds token refreshes so the desktop file is never written.
- * The effective credential is whichever of the two expires later, so a
- * refresh by either side wins.
+ * `$DSH_HOME` holds the plugin's own refreshed sessions so the desktop file
+ * is never written and its refresh token is never redeemed (issue #59).
+ * When both exist with the same identity, the later-expiring one wins; a
+ * differing identity means the desktop file's account is the current one.
  *
  * @module dsh-workbuddy-bridge/auth
  */
 
 import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { readFile, rm } from 'node:fs/promises'
 import { homedir, release } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -432,13 +434,10 @@ export function atRestProductFor(variant: WorkBuddyVariant | undefined): WorkBud
 }
 
 /**
- * Read-only credential store with demand-driven refresh.
- *
- * Refresh policy: refresh only when the access token is inside the margin
- * (or already expired), keep the refreshed credential in the plugin-owned
- * copy, and never write the desktop app's file. A failed refresh still
- * returns a not-yet-expired token so an unreachable refresh endpoint does
- * not take down a working session.
+ * Credential store: only plugin-issued sessions (`source: 'dsh'`) are renewed
+ * into the plugin-owned copy. The desktop app's file is never written and its
+ * refresh token is never redeemed; see {@link refreshNow} for the read-only
+ * desktop policy (issue #59).
  */
 export class WorkBuddyCredentialStore {
   private readonly variant: WorkBuddyVariant | undefined
@@ -449,6 +448,7 @@ export class WorkBuddyCredentialStore {
   private readonly desktopPathProvider: (() => string | undefined) | undefined
   private desktopPathOverride: string | undefined
   private inflight: Promise<WorkBuddyCredential> | undefined
+  private inflightKey: string | undefined
 
   constructor(options: WorkBuddyStoreOptions) {
     this.variant = options.variant
@@ -533,13 +533,11 @@ export class WorkBuddyCredentialStore {
     }
     if (desktop === undefined) return own
     if (own === undefined) return desktop
-    // Identity beats expiry. The plugin's own copy is written by its own
-    // refreshes, so after the user switches accounts in the desktop app the copy
-    // still belongs to the *previous* account — and may well expire later,
-    // because the plugin refreshed it. Preferring it by expiry would send the old
-    // account's uid in `X-User-Id` and answer as the wrong user. The desktop
-    // file is the authority on who is signed in now; a differing identity means
-    // the copy is stale regardless of its timestamp.
+    // The desktop file is the authority on who is signed in: a differing
+    // identity means the own copy still belongs to a previous account. When
+    // the identities agree, the later-expiring credential wins — an own copy
+    // refreshed from the live desktop sign-in still holds the rotated token
+    // pair after an upgrade, and discarding it would force a re-login.
     if (desktop.uid !== own.uid || desktop.enterpriseId !== own.enterpriseId) return desktop
     return own.expiresAtMs > desktop.expiresAtMs ? own : desktop
   }
@@ -561,9 +559,25 @@ export class WorkBuddyCredentialStore {
       )
     }
     if (!this.needsRefresh(credential)) return credential
-    this.inflight ??= this.refreshNow(credential).finally(() => {
-      this.inflight = undefined
-    })
+    // Single-flight per credential: two requests for the same expiring session
+    // share one refresh, but a concurrent resolve after an account switch must
+    // not join a refresh started for the previous account. The key is a digest
+    // so no raw token is kept in the field.
+    const key = createHash('sha256')
+      .update(
+        `${credential.uid}\u0000${credential.enterpriseId ?? ''}\u0000${credential.accessToken}\u0000${credential.refreshToken}`,
+      )
+      .digest('hex')
+    if (this.inflight === undefined || this.inflightKey !== key) {
+      const run = this.refreshNow(credential).finally(() => {
+        if (this.inflight === run) {
+          this.inflight = undefined
+          this.inflightKey = undefined
+        }
+      })
+      this.inflight = run
+      this.inflightKey = key
+    }
     return this.inflight
   }
 
@@ -620,10 +634,39 @@ export class WorkBuddyCredentialStore {
   }
 
   private async refreshNow(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
+    const app = this.variant?.appName ?? 'WorkBuddy'
+    // Desktop-sourced credentials are read-only: their refresh token is
+    // single-use, and redeeming it here would rotate the desktop app's copy
+    // and sign it out (issue #59). Only plugin-issued sessions (`dsh`) are
+    // renewed. A desktop credential is re-read once for a newer token the app
+    // may have written, then kept while still valid or reported as expired.
+    if (credential.source === 'desktop') {
+      // Best-effort: the app may be rewriting the file mid-read, so a failed
+      // re-read must not take down a still-valid (inside the margin) session.
+      let desktop: WorkBuddyCredential | undefined
+      try {
+        desktop = await this.readDesktop()
+      } catch {
+        // Fall through to the validity check below: a still-valid token stays.
+      }
+      if (
+        desktop !== undefined &&
+        desktop.accessToken !== credential.accessToken &&
+        desktop.expiresAtMs > Date.now() + 30_000 &&
+        (this.variant === undefined || regionOf(desktop.domain) === this.variant.region)
+      ) {
+        return desktop
+      }
+      if (credential.expiresAtMs > Date.now() + 30_000) return credential
+      throw new Error(
+        `workbuddy: the ${app} desktop sign-in has expired and belongs to the desktop app;` +
+          ` sign in again in the ${app} desktop app, then retry`,
+      )
+    }
     if (credential.refreshToken === '') {
       if (credential.expiresAtMs > Date.now() + 30_000) return credential
       throw new Error(
-        'workbuddy: access token expired and no refresh token is stored; sign in again in the WorkBuddy desktop app',
+        `workbuddy: access token expired and no refresh token is stored; sign in again in the ${app} desktop app`,
       )
     }
     try {
@@ -641,7 +684,10 @@ export class WorkBuddyCredentialStore {
           : { domain: outcome.domain }),
         source: 'dsh',
       }
-      await this.saveOwn(refreshed)
+      // A write failure must not discard a refresh that already succeeded: the
+      // rotated pair is only in memory now (this path is for plugin-issued
+      // copies only — the desktop app's file is never touched).
+      await this.saveOwn(refreshed, credential).catch(() => undefined)
       return refreshed
     } catch (error: unknown) {
       if (credential.expiresAtMs > Date.now() + 30_000) return credential
@@ -653,8 +699,25 @@ export class WorkBuddyCredentialStore {
     }
   }
 
-  private async saveOwn(credential: WorkBuddyCredential): Promise<void> {
+  private async saveOwn(
+    credential: WorkBuddyCredential,
+    previous: WorkBuddyCredential,
+  ): Promise<void> {
     await withFileLock(this.ownPath, async () => {
+      // A slow refresh must not overwrite a newer sign-in or resurrect a copy
+      // the user logged out of while it was in flight. The file must still be
+      // the pair this refresh started from; absent means logout (or a failure
+      // to read), never permission to write.
+      const current = await this.readOwn()
+      if (
+        current === undefined ||
+        current.uid !== previous.uid ||
+        current.enterpriseId !== previous.enterpriseId ||
+        current.accessToken !== previous.accessToken ||
+        current.refreshToken !== previous.refreshToken
+      ) {
+        return
+      }
       await writeFileAtomic(this.ownPath, `${JSON.stringify(ownDocument(credential), null, 2)}\n`, {
         mode: 0o600,
         dirMode: 0o700,

@@ -29,6 +29,12 @@ WorkBuddy 5.13 把登录凭据从旧的 `CodeBuddyExtension/Data/Public/auth` �
 （`cnAppDiscovery()`，宿主与 CLI 共用一处），默认路径也按策略取 —— 两者混用会让一条策略
 报出另一条平台的路径。判据见根 [AGENTS.md](../AGENTS.md) 的活跃坑。
 
+**桌面登录态只读，插件只续期自己的会话**（issue #59）：从桌面 App 读到的凭据不会拿它的
+refresh token 去刷新（那会轮换桌面端的副本、把 App 踢下线）；插件只刷新自己签发的会话
+（`source: 'dsh'` 的自留副本）。桌面凭据快到期时插件会重读桌面文件（取 App 刚写入的新
+token），仍未更新则保留可用 token，过期后提示去桌面 App 重新登录。判据：
+[tests/auth.spec.ts](../tests/auth.spec.ts) 的「desktop sign-in is read-only」。
+
 **WorkBuddy 5.12 起的 Windows 安装是分阶段布局**：安装根目录的 `WorkBuddy.exe` 只剩一个
 启动器（忽略 `-e`），真正的 Electron 运行时在 `versions\<版本>\<App>-app.exe` 下（CN 与
 国际版各按自己的文件名）。发现命中 `versions\` 时自动选数值最新的可执行运行时

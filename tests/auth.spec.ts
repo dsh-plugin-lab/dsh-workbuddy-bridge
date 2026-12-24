@@ -97,44 +97,7 @@ describe('WorkBuddyCredentialStore', () => {
     expect(refreshes).toBe(0)
   })
 
-  it('refreshes an expiring credential, persists the copy, and serves it next', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
-    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
-    const desktop = join(dir, 'workbuddy-desktop.info')
-    const own = join(dir, 'own.json')
-    await writeFile(desktop, nestedDoc(Date.now() - 1000))
-    const store = new WorkBuddyCredentialStore({
-      desktopPath: desktop,
-      ownPath: own,
-      refresh: async () => ({ accessToken: 'fresh', refreshToken: 'rt2', expiresInSec: 3600 }),
-    })
-    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'fresh', source: 'dsh' })
-    const saved = JSON.parse(await readFile(own, 'utf8')) as {
-      version: number
-      credential: { accessToken: string }
-    }
-    expect(saved.version).toBe(1)
-    expect(saved.credential.accessToken).toBe('fresh')
-    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'fresh' })
-  })
-
-  it('still returns a not-yet-expired token when refresh fails', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
-    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
-    const desktop = join(dir, 'workbuddy-desktop.info')
-    await writeFile(desktop, nestedDoc(Date.now() + 60_000))
-    const store = new WorkBuddyCredentialStore({
-      desktopPath: desktop,
-      ownPath: join(dir, 'own.json'),
-      refreshMarginMs: 5 * 60_000,
-      refresh: async () => {
-        throw new Error('refresh endpoint down')
-      },
-    })
-    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at' })
-  })
-
-  it('serves the persisted copy with its expiry and identity after the desktop file disappears', async () => {
+  it('does not redeem a desktop credential; expired desktop asks to sign in again', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
     CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
     const desktop = join(dir, 'workbuddy-desktop.info')
@@ -149,10 +112,80 @@ describe('WorkBuddyCredentialStore', () => {
         return { accessToken: 'fresh', refreshToken: 'rt2', expiresInSec: 3600 }
       },
     })
-    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'fresh', source: 'dsh' })
-    await rm(desktop)
+    // A desktop sign-in belongs to the desktop app: redeeming its single-use
+    // refresh token here would rotate the desktop's copy and sign it out
+    // (issue #59). The plugin never calls refresh for it.
+    await expect(store.resolve()).rejects.toThrow(
+      /desktop sign-in has expired and belongs to the desktop app/,
+    )
+    expect(refreshes).toBe(0)
+    await expect(readFile(own, 'utf8')).rejects.toThrow()
+  })
+
+  it('still returns a not-yet-expired plugin-issued token when refresh fails', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const own = join(dir, 'own.json')
+    // A plugin-issued session near expiry: the only kind the plugin may renew.
+    await writeFile(
+      own,
+      JSON.stringify({
+        version: 1,
+        credential: {
+          accessToken: 'own-near',
+          refreshToken: 'rt-own',
+          expiresAtMs: Date.now() + 60_000,
+          domain: 'www.codebuddy.cn',
+          uid: 'uid-7',
+          source: 'dsh',
+        },
+      }),
+    )
+    const store = new WorkBuddyCredentialStore({
+      desktopPath: join(dir, 'workbuddy-desktop.info'),
+      ownPath: own,
+      refreshMarginMs: 5 * 60_000,
+      refresh: async () => {
+        throw new Error('refresh endpoint down')
+      },
+    })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'own-near' })
+  })
+
+  it('serves the persisted plugin-owned copy with its expiry and identity when the desktop file is absent', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const desktop = join(dir, 'workbuddy-desktop.info')
+    const own = join(dir, 'own.json')
+    // The plugin-owned copy is the only renewable kind now: write one directly
+    // (a plugin-issued session) and let the desktop file be absent.
+    await writeFile(
+      own,
+      JSON.stringify({
+        version: 1,
+        credential: {
+          accessToken: 'fresh',
+          refreshToken: 'rt2',
+          expiresAtMs: Date.now() + 3600_000,
+          domain: 'www.codebuddy.cn',
+          uid: 'uid-1',
+          enterpriseId: 'ent-1',
+          nickname: '昵称',
+          source: 'dsh',
+        },
+      }),
+    )
+    let refreshes = 0
+    const store = new WorkBuddyCredentialStore({
+      desktopPath: desktop,
+      ownPath: own,
+      refresh: async () => {
+        refreshes += 1
+        return { accessToken: 'fresh', refreshToken: 'rt2', expiresInSec: 3600 }
+      },
+    })
     const survived = await store.resolve()
-    expect(refreshes).toBe(1)
+    expect(refreshes).toBe(0)
     expect(survived).toMatchObject({
       accessToken: 'fresh',
       uid: 'uid-1',
@@ -763,5 +796,272 @@ describe('WSL default desktop path probing', () => {
         ])
       },
     )
+  })
+})
+
+describe('desktop sign-in is read-only (issue #59)', () => {
+  it('does not share one refresh between two different credentials', async () => {
+    // One store, two different plugin-issued sessions (an account switch while
+    // a refresh is in flight): the second credential must start its own
+    // refresh rather than join the first one's promise.
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const own = join(dir, 'own.json')
+    const seed = (uid: string, token: string): Promise<void> =>
+      writeFile(
+        own,
+        JSON.stringify({
+          version: 1,
+          credential: {
+            accessToken: token,
+            refreshToken: `rt-${uid}`,
+            expiresAtMs: Date.now() - 1000,
+            domain: 'www.codebuddy.cn',
+            uid,
+            source: 'dsh',
+          },
+        }),
+      )
+    await seed('uid-a', 'old-a')
+    let refreshes = 0
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let firstRefreshStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      firstRefreshStarted = resolve
+    })
+    const store = new WorkBuddyCredentialStore({
+      desktopPath: join(dir, 'missing.info'),
+      ownPath: own,
+      refresh: async (c) => {
+        refreshes += 1
+        if (c.uid === 'uid-a') {
+          // Signal only after A's credential has been read and its refresh is
+          // actually in flight — the switch below must not race the first read.
+          firstRefreshStarted()
+          await firstGate
+          return { accessToken: 'fresh-a', refreshToken: 'rt-new-a', expiresInSec: 3600 }
+        }
+        return { accessToken: 'fresh-b', refreshToken: 'rt-new-b', expiresInSec: 3600 }
+      },
+    })
+    const a = store.resolve()
+    // Wait until A's refresh call has started, then switch accounts.
+    await started
+    await seed('uid-b', 'old-b')
+    const b = store.resolve()
+    releaseFirst()
+    await expect(a).resolves.toMatchObject({ accessToken: 'fresh-a', uid: 'uid-a' })
+    await expect(b).resolves.toMatchObject({ accessToken: 'fresh-b', uid: 'uid-b' })
+    expect(refreshes).toBe(2)
+  })
+
+  it('returns the refreshed credential even when saving the own copy fails', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const own = join(dir, 'own.json')
+    const desktop = join(dir, 'workbuddy-desktop.info')
+    // A plugin-issued session that is already due for refresh.
+    await writeFile(
+      own,
+      JSON.stringify({
+        version: 1,
+        credential: {
+          accessToken: 'old',
+          refreshToken: 'rt-old',
+          expiresAtMs: Date.now() - 1000,
+          domain: 'www.codebuddy.cn',
+          uid: 'uid-9',
+          source: 'dsh',
+        },
+      }),
+    )
+    let refreshes = 0
+    const store = new WorkBuddyCredentialStore({
+      desktopPath: desktop,
+      ownPath: own,
+      refresh: async () => {
+        refreshes += 1
+        // Deterministic: replace the own file with a directory while the
+        // refresh is in flight, so the subsequent save cannot land.
+        await rm(own, { force: true })
+        await mkdir(own, { recursive: true })
+        return { accessToken: 'fresh', refreshToken: 'rt-new', expiresInSec: 3600 }
+      },
+    })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'fresh' })
+    expect(refreshes).toBe(1)
+  })
+
+  it('keeps a still-valid desktop token when the re-read throws mid-rewrite', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const desktop = join(dir, 'workbuddy-desktop.info')
+    const torn = join(dir, 'torn.info')
+    await writeFile(desktop, nestedDoc(Date.now() + 60_000))
+    await writeFile(torn, '{ torn mid-rewrite')
+    // current() reads the good file; the refreshNow re-read (the second
+    // provider call) lands on the torn file and must not fail a valid token.
+    let calls = 0
+    const store = new WorkBuddyCredentialStore({
+      desktopPathProvider: () => {
+        calls += 1
+        return calls <= 1 ? desktop : torn
+      },
+      ownPath: join(dir, 'own.json'),
+      refreshMarginMs: 5 * 60_000,
+      refresh: async () => {
+        throw new Error('should not refresh a desktop credential')
+      },
+    })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at', source: 'desktop' })
+  })
+
+  it('does not resurrect the own copy when the user logs out while a refresh is in flight', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const own = join(dir, 'own.json')
+    const desktop = join(dir, 'workbuddy-desktop.info')
+    await writeFile(
+      own,
+      JSON.stringify({
+        version: 1,
+        credential: {
+          accessToken: 'old',
+          refreshToken: 'rt-old',
+          expiresAtMs: Date.now() - 1000,
+          domain: 'www.codebuddy.cn',
+          uid: 'uid-9',
+          source: 'dsh',
+        },
+      }),
+    )
+    const store = new WorkBuddyCredentialStore({
+      desktopPath: desktop,
+      ownPath: own,
+      refresh: async () => {
+        // The user logs out while the refresh is in flight.
+        await store.logout()
+        return { accessToken: 'fresh', refreshToken: 'rt-new', expiresInSec: 3600 }
+      },
+    })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'fresh' })
+    // The resolved credential is returned in memory, but the logged-out file
+    // must not come back.
+    await expect(readFile(own, 'utf8')).rejects.toThrow()
+  })
+
+  it('never redeems a desktop refresh token when the desktop sign-in is due', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const desktop = join(dir, 'workbuddy-desktop.info')
+    await writeFile(desktop, nestedDoc(Date.now() + 60_000))
+    let refreshes = 0
+    const store = new WorkBuddyCredentialStore({
+      desktopPath: desktop,
+      ownPath: join(dir, 'own.json'),
+      refreshMarginMs: 5 * 60_000,
+      refresh: async () => {
+        refreshes += 1
+        return { accessToken: 'should-not-be-used' }
+      },
+    })
+    // Inside the margin but not yet expired: keep using the desktop token, no
+    // refresh call — the desktop app owns that refresh token.
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at', source: 'desktop' })
+    expect(refreshes).toBe(0)
+  })
+
+  it('reads the newer token the desktop app wrote instead of refreshing', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const desktop = join(dir, 'workbuddy-desktop.info')
+    await writeFile(desktop, nestedDoc(Date.now() + 60_000))
+    let refreshes = 0
+    const store = new WorkBuddyCredentialStore({
+      desktopPath: desktop,
+      ownPath: join(dir, 'own.json'),
+      refreshMarginMs: 5 * 60_000,
+      refresh: async () => {
+        refreshes += 1
+        return { accessToken: 'should-not-be-used' }
+      },
+    })
+    // First resolve is inside the margin: no refresh call, old token returned.
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at' })
+    // The desktop app refreshes and writes a newer token while we wait.
+    await writeFile(
+      desktop,
+      JSON.stringify({
+        auth: { accessToken: 'newer', refreshToken: 'rt-new', expiresAt: Date.now() + 3600_000 },
+        account: { uid: 'uid-1', enterpriseId: 'ent-1' },
+      }),
+    )
+    await expect(store.resolve()).resolves.toMatchObject({
+      accessToken: 'newer',
+      source: 'desktop',
+    })
+    expect(refreshes).toBe(0)
+  })
+
+  it('still refreshes a plugin-issued session (source dsh) and saves its own copy', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const own = join(dir, 'own.json')
+    await writeFile(
+      own,
+      JSON.stringify({
+        version: 1,
+        credential: {
+          accessToken: 'old',
+          refreshToken: 'rt-old',
+          expiresAtMs: Date.now() - 1000,
+          domain: 'www.codebuddy.cn',
+          uid: 'uid-9',
+          source: 'dsh',
+        },
+      }),
+    )
+    let refreshes = 0
+    const store = new WorkBuddyCredentialStore({
+      desktopPath: join(dir, 'missing.info'),
+      ownPath: own,
+      refresh: async () => {
+        refreshes += 1
+        return { accessToken: 'fresh', refreshToken: 'rt-new', expiresInSec: 3600 }
+      },
+    })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'fresh', source: 'dsh' })
+    expect(refreshes).toBe(1)
+    const saved = JSON.parse(await readFile(own, 'utf8')) as {
+      version: number
+      credential: { accessToken: string; refreshToken: string }
+    }
+    expect(saved.version).toBe(1)
+    expect(saved.credential.accessToken).toBe('fresh')
+    expect(saved.credential.refreshToken).toBe('rt-new')
+  })
+
+  it('recovers once the desktop app writes a fresh sign-in after expiry', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const desktop = join(dir, 'workbuddy-desktop.info')
+    await writeFile(desktop, nestedDoc(Date.now() - 1000))
+    let refreshes = 0
+    const store = new WorkBuddyCredentialStore({
+      desktopPath: desktop,
+      ownPath: join(dir, 'own.json'),
+      refresh: async () => {
+        refreshes += 1
+        return { accessToken: 'should-not-be-used' }
+      },
+    })
+    await expect(store.resolve()).rejects.toThrow(/desktop sign-in has expired/)
+    // The user re-signs in in the desktop app while DSH is still running.
+    await writeFile(desktop, nestedDoc(Date.now() + 3600_000))
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at', source: 'desktop' })
+    expect(refreshes).toBe(0)
   })
 })

@@ -32,6 +32,8 @@ src/
 
 **轮询**：30 秒一次凭据存在性检查（`DSH_WORKBUDDY_POLL_MS` 可覆盖，仅测试/诊断用，不是产品设置）。同身份的令牌轮换不触发目录重抓；失败的抓取按退避重试，成功落地后停止。
 
+**桌面凭据只读，插件只续期自己的会话**（issue #59）：桌面 App 的凭据不入刷新流程——拿它的单次 refresh token 去换新会把桌面端的副本轮换掉、把 App 踢下线。插件只刷新自己签发的会话（自留副本 `source: 'dsh'`），结果只写回插件副本；桌面副本只做只读缓存：到期时重读桌面文件取 App 新写的 token，未更新则保留可用 token，过期后要求用户回桌面 App 重新登录。同身份时取过期更晚者（兼容升级前插件刷新留下的有效副本），身份不同则以桌面文件为准。续期写入按「刷新开始时的旧凭据」守卫，避免迟到的旧刷新覆盖新登录或复活已登出的副本。判据：[tests/auth.spec.ts](../tests/auth.spec.ts)、[docs/COMPATIBILITY.md](COMPATIBILITY.md)。
+
 **单图上限随宿主跌到 0.75 MiB**：宿主从 `0.2.2-rc.5` 起把逐图上限搬出了 resolved profile，改由 `maxRequestImageBytes ÷ requestImageBudgetCount ÷ 4 × 3` 现算（`dsh-llm-pi-ai`）。本插件声明的那组值（`src/llm/adapter.ts` 的 `REQUEST_IMAGE_BUDGETS`）算下来是 **786,432 字节**，而 0.2.x 线上自己写死的 `requestImageMaxBytes: 1_048_576` 是 **1 MiB** —— 也就是同一张图现在会被压得更狠。这是跟随宿主算式的直接后果，不是本插件调紧的；写在这里是因为它**用户可感知**（图片画质），且旧的常量已经不在了。
 
 ## 浏览器半（src/client）

@@ -947,10 +947,12 @@ export function workBuddyDiscoveryTools(): WorkBuddyDiscoveryTools {
 }
 
 /**
- * In-memory protector-key resolver: one spawn per key id, single-flight, never
- * persisted. The cache is keyed by the id envelopes ask for, so an envelope
- * sealed under a rotated key triggers exactly one fresh resolution.
- */ export class WorkBuddyAtRestKeyProvider {
+ * In-memory protector-key resolver: single-flight, never persisted. The cache
+ * is keyed by the id envelopes ask for, so an envelope sealed under a rotated
+ * key resolves it fresh; a mismatch drops the cached key and discovered binary
+ * and retries once (an upgrade can leave the old runtime executable).
+ */
+export class WorkBuddyAtRestKeyProvider {
   /**
    * The explicit binary, when one was configured. `undefined` here means "the
    * caller did not name one", which is what lets discovery run — an explicit
@@ -979,6 +981,8 @@ export function workBuddyDiscoveryTools(): WorkBuddyDiscoveryTools {
   private discoveredPath: string | undefined
   private cache: ResolvedKey | undefined
   private inflight: Promise<ResolvedKey> | undefined
+  /** Bumped whenever a cache entry is dropped, so an older in-flight resolve cannot repopulate it. */
+  private cacheGeneration = 0
 
   constructor(options: WorkBuddyAtRestKeyProviderOptions = {}) {
     const fromEnv = process.env[WORKBUDDY_ELECTRON_BIN_ENV]?.trim()
@@ -1020,10 +1024,10 @@ export function workBuddyDiscoveryTools(): WorkBuddyDiscoveryTools {
 
   /**
    * A protector key matching one of the requested envelope key ids. The first
-   * id the cache answers wins; otherwise one spawn resolves the current key,
-   * which must match a request — a mismatch means the envelopes were sealed by
-   * a different install than the one this machine now runs, and no key we can
-   * reach will open them.
+   * id the cache answers wins; otherwise the current key is resolved, and a
+   * mismatch drops the cached key and discovered binary and resolves once more
+   * (an upgrade can leave the previous runtime in place). A key that still
+   * does not match means the envelopes were sealed by a different install.
    */
   async protectorKeyFor(requested: readonly string[]): Promise<Buffer> {
     if (requested.length === 0) {
@@ -1034,12 +1038,16 @@ export function workBuddyDiscoveryTools(): WorkBuddyDiscoveryTools {
     }
     const cached = this.cache
     if (cached !== undefined && requested.includes(cached.keyId)) return cached.key
-    this.inflight ??= this.source()
-      .then((text) => this.ingest(text))
-      .finally(() => {
-        this.inflight = undefined
-      })
-    const resolved = await this.inflight
+    let resolved = await this.resolveKey()
+    if (!requested.includes(resolved.keyId)) {
+      // The app may have been upgraded (or re-sealed its credential) while this
+      // host kept running: both the cached key and the discovered binary can
+      // be stale — a staged upgrade leaves the previous runtime in place and
+      // still executable, so it keeps answering with the old key. Drop both
+      // and resolve again once.
+      this.invalidateKeyCache()
+      resolved = await this.resolveKey()
+    }
     if (!requested.includes(resolved.keyId)) {
       throw new WorkBuddyElectronPathError(
         'encrypted-credential-unreadable',
@@ -1050,7 +1058,30 @@ export function workBuddyDiscoveryTools(): WorkBuddyDiscoveryTools {
     return resolved.key
   }
 
-  private ingest(text: string): ResolvedKey {
+  /** Resolve the current key, sharing one in-flight source call. */
+  private async resolveKey(): Promise<ResolvedKey> {
+    const generation = this.cacheGeneration
+    if (this.inflight === undefined) {
+      const run = this.source().then((text) => this.ingest(text, generation))
+      const wrapped = run.finally(() => {
+        // Only clear the slot this run actually holds: an invalidated older
+        // run settling later must not clear a freshly started one.
+        if (this.inflight === wrapped) this.inflight = undefined
+      })
+      this.inflight = wrapped
+    }
+    return await this.inflight
+  }
+
+  /** Drop the cached key and the discovered binary so the next resolve is fresh. */
+  private invalidateKeyCache(): void {
+    this.cache = undefined
+    this.discoveredPath = undefined
+    this.cacheGeneration += 1
+    this.inflight = undefined
+  }
+
+  private ingest(text: string, generation: number): ResolvedKey {
     const payload = parseAtRestPayload(text)
     if (payload === undefined) {
       throw new WorkBuddyElectronPathError(
@@ -1063,7 +1094,7 @@ export function workBuddyDiscoveryTools(): WorkBuddyDiscoveryTools {
       key,
       keyId: createHash('sha256').update(key).digest('hex').slice(0, 16),
     }
-    this.cache = resolved
+    if (generation === this.cacheGeneration) this.cache = resolved
     return resolved
   }
 
