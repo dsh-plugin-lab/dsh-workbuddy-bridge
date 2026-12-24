@@ -32,6 +32,7 @@ import {
   type AppVersionInfo,
 } from '../protocol/app-version.ts'
 import type { WorkBuddyRegion } from '../protocol/client.ts'
+import { resolveCnDesktopIdentity, type CnDesktopIdentity } from './cn-device-identity.ts'
 
 /**
  * Compiled-in CN fallback for the `WorkBuddy/<v>` tokens.
@@ -58,6 +59,13 @@ export interface ChatIdentity {
   clientVersion: string
   /** Bundled agent-CLI version; absent drops the `CLI/…` UA token. */
   cliVersion?: string
+  /**
+   * Present only when the identity came from an installed Windows CN desktop
+   * (5.13.x staged layout). Tells the request builder to add the official
+   * desktop header set and the device-token gate; absent on every legacy,
+   * fallback, or injected path so the pre-5.13 wire stays byte-identical.
+   */
+  desktop?: CnDesktopIdentity
 }
 
 /**
@@ -150,6 +158,12 @@ export interface ResolveChatIdentityOptions {
   cliVersion?: (bundle: string) => Promise<string | undefined>
   /** CN saved-cache path; defaults to `$DSH_HOME/.workbuddy-app-version.json`. */
   cnSavedPath?: string
+  /**
+   * Installed Windows CN desktop resolver; defaults to `resolveCnDesktopIdentity`
+   * (win32 only). Injectable so tests can exercise the 5.13.x desktop identity
+   * on every platform without touching a real install or the registry.
+   */
+  resolveDesktop?: () => Promise<CnDesktopIdentity | undefined>
 }
 
 /** The installed CN desktop bundle, or `undefined` when it is not installed (or not readable). */
@@ -166,6 +180,19 @@ async function installedCnApp(): Promise<{ version: string; bundle: string } | u
 /** Default CN saved-cache path. */
 function cnSavedVersionPath(): string {
   return join(resolveDshHome(), CN_APP_VERSION_FILENAME)
+}
+
+/** Best-effort write of the observed CN app version to its saved cache. */
+async function rememberCnVersion(savedPath: string, version: string): Promise<void> {
+  try {
+    await writeFileAtomic(
+      savedPath,
+      `${JSON.stringify({ version, observedAt: Date.now() }, null, 2)}\n`,
+      { mode: 0o600, dirMode: 0o700 },
+    )
+  } catch {
+    // Identity resolved; losing the memory of it is not a failure.
+  }
 }
 
 /**
@@ -186,7 +213,8 @@ export async function resolveChatIdentity(
     options.installedCn !== undefined ||
     options.resolveIntl !== undefined ||
     options.cliVersion !== undefined ||
-    options.cnSavedPath !== undefined
+    options.cnSavedPath !== undefined ||
+    options.resolveDesktop !== undefined
   if (!injectable) {
     const cached = cache.get(region)
     if (cached !== undefined) return cached
@@ -221,6 +249,25 @@ export function fallbackChatIdentity(region: WorkBuddyRegion): ChatIdentity {
 /** CN: installed `WorkBuddy.app` → CN saved cache → CN fallback. */
 async function resolveCnIdentity(options: ResolveChatIdentityOptions): Promise<ChatIdentity> {
   const savedPath = options.cnSavedPath ?? cnSavedVersionPath()
+  // Windows installs (5.13.x) are discovered from the staged desktop layout
+  // and carry the official desktop identity (UA, `X-Client-*`, device token).
+  // The production search only runs when nothing was injected for tests; a
+  // fixture that provides `resolveDesktop` exercises the same branch on any
+  // platform without touching a real install or the registry.
+  if (options.installedCn === undefined && options.cliVersion === undefined) {
+    const desktop = await (
+      options.resolveDesktop ??
+      (process.platform === 'win32' ? resolveCnDesktopIdentity : async () => undefined)
+    )()
+    if (desktop !== undefined) {
+      await rememberCnVersion(savedPath, desktop.clientVersion)
+      return {
+        clientVersion: desktop.clientVersion,
+        ...(desktop.cliVersion === undefined ? {} : { cliVersion: desktop.cliVersion }),
+        desktop,
+      }
+    }
+  }
   const installed = await (options.installedCn ?? installedCnApp)()
   if (installed !== undefined && validAppVersion(installed.version)) {
     const cliVersion = await (options.cliVersion ?? readCliVersion)(installed.bundle)
@@ -232,15 +279,7 @@ async function resolveCnIdentity(options: ResolveChatIdentityOptions): Promise<C
     // live from the bundle whenever the bundle exists, and once the App is
     // gone the plan's degradation omits the `CLI/…` token instead of
     // continuing to claim a version whose source no longer exists.
-    try {
-      await writeFileAtomic(
-        savedPath,
-        `${JSON.stringify({ version: identity.clientVersion, observedAt: Date.now() }, null, 2)}\n`,
-        { mode: 0o600, dirMode: 0o700 },
-      )
-    } catch {
-      // Identity resolved; losing the memory of it is not a failure.
-    }
+    await rememberCnVersion(savedPath, identity.clientVersion)
     return identity
   }
   try {

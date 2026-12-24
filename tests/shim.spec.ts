@@ -370,6 +370,36 @@ describe('WorkBuddy shim', () => {
     expect(body.error.message).toContain('http 401')
   })
 
+  it('answers 503 device_token when no CN device token could be produced, without auth digits', async () => {
+    // The client fails closed on a 5.13.x CN desktop when no X-Device-Token can
+    // be minted (sending bare would get the desktop session revoked). The shim
+    // must surface it as a retryable/degraded class that is neither AUTH nor a
+    // channel-gate refusal.
+    const harness = await startShim(() => ({
+      ok: false,
+      status: 0,
+      kind: 'device_token',
+      message:
+        'WorkBuddy CN device identity unavailable: no X-Device-Token could be produced from the installed WorkBuddy desktop Turing SDK (Turing SDK unavailable (timeout)). The request was not sent, to protect the desktop session; install or update WorkBuddy 5.13.x on Windows and retry.',
+    }))
+    const response = await fetch(`${harness.shim.baseUrl()}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        authorization: `Bearer ${harness.shim.token()}`,
+      },
+      body: JSON.stringify({ model: 'hy3', messages: [] }),
+    })
+    expect(response.status).toBe(503)
+    const body = (await response.json()) as { error: { type: string; message: string } }
+    expect(body.error.type).toBe('device_token')
+    expect(body.error.message).toContain('X-Device-Token')
+    expect(body.error.message).toContain('WorkBuddy 5.13')
+    expect(body.error.message).toContain('WORKBUDDY_CN_DEVICE_TOKEN=off')
+    expect(body.error.message).not.toMatch(/\b(?:401|403)\b/)
+    expect(body.error.message).not.toContain('新开会话')
+  })
+
   it('answers unknown routes with 404', async () => {
     const harness = await startShim(() => ({
       ok: false,

@@ -259,6 +259,41 @@ src/
 
 对于启用缓存标识复用的 HY4 聊天，适配器通过本地请求头把 DSH 会话 ID 的摘要传给 shim。shim 用实际账号 UID、企业、区域、模型和会话摘要派生稳定的 `X-Conversation-ID`。国内版只补这一个头，国际版复用这个头的值，其余四个标识仍逐请求生成。缺少会话 ID 或 UID 时沿用默认请求头。适用模型和关闭开关见 [README](../README.md#兼容与限制)。
 
+### 国内版桌面设备身份（Windows，WorkBuddy 5.13.x）
+
+国际版那五头是「渠道身份」；国内版走的是另一套**桌面设备身份**，由 WorkBuddy 5.13.x 桌面端自己发出：
+`X-Device-Token`（本机已安装桌面自带的 Turing Shield 原生 SDK 生成，官方约 5 分钟刷新）加
+`X-Client-Version` / `X-Client-Platform: windows` / `X-Client-Product`、`X-Agent-*`、`X-IDE-*`、
+`X-Private-Data`、`X-Conversation-*` / `X-Root-Request-ID`、8 个 `X-Stainless-*` 与 OTel/b3 trace 头族。
+macOS CN 与 Linux/WSL 维持旧 wire；只有 `client-identity.ts` 在 Windows 上经
+`resolveCnDesktopIdentity()` 解析出 `ChatIdentity.desktop` 时才启用这组头与门禁。
+
+- **发现**（`src/protocol/cn-device-identity.ts`）：只在 `win32` 生效，且只在 `resolveChatIdentity`
+  的无注入生产路径里跑；顺序为 `WORKBUDDY_APP_ROOT`（独占覆盖）→ 标准安装目录 → 卸载注册表
+  （复用 `at-rest.ts` 的 `workBuddyWindowsDiscoveryTools()`，因为安装器可以落在非系统盘）。
+  `versions\` 下选**数值最新且实际带 `native\turing-sdk\index.cjs`** 的目录；读 `cli\package.json`
+  的 CLI 版本与 `cli\product.json` 的 `applicationName` / `turingSdk.channelId`。找不到就返回
+  `undefined`，路由回旧行为 —— 因此非 Windows runner、没装桌面端的机器上旧 wire 逐字节不变。
+- **令牌**：`X-Device-Token` 是 1–30 KB 量级的不透明串，只在内存缓存：单飞并发、软 TTL 4 分钟、
+  失败从 30 秒起指数退避到 5 分钟且保留旧令牌；不进磁盘、不进日志、不进错误文案。原生 SDK 在短命子进程
+  `workbuddy-turing-worker.cjs`（`tsdown.config.ts` 的 `copy` 把它放到 `lib/` 旁，运行时由
+  `import.meta.url` 解析）里加载，模块异常、挂起或崩掉都不会拖垮宿主。`src/index.ts` 在创建 CN 运行时
+  时后台预热（`warmUpCnDeviceToken()`，只在实际发现到安装时启动 SDK）。
+- **失败关闭**：CN chat / probe / refresh 在拿不到令牌时**不调用 `fetch`**。chat 返回
+  `{ok:false, status:0, kind:'device_token'}`；probe 返回 `{status:0, streamed:false}`；refresh
+  抛错。目录与积分端点不做门禁，尽力带上已缓存令牌（没有就不发、不阻断）。
+  `device_token` 是新的 `UpstreamErrorKind`（`client.ts` / `errors.ts` / `shim.ts` 的 `KIND_STATUS`
+  同步为 503；`failureMessage` 不进 401/403 数字、不触达 channel-gate / plan-limit 提示）。
+- **诊断旁路**：`WORKBUDDY_CN_DEVICE_TOKEN=off` 跳过令牌阶段但仍发官方身份头；仅排障，默认走失败关闭。
+- **不变量**：`X-Device-Token` 只出现在 chat / probe / refresh / 目录 / 积分请求头里，绝不写盘；
+  官方 `device-token` 实现在失败时还发 `X-Device-Token-Error` 并继续请求，本插件刻意**不模拟**那条
+  降级——那正是踢掉桌面登录的路径（安全优先）。`chatHeaders()` 里国际版五头与 CN 桌面头互斥；
+  `commonHeaders()` 的 UA 仍是三段式 `WorkBuddy/<v>…`（只在国内版桌面身份下），其余路径沿用 `CLIENT_UA`。
+
+判据在 [tests/cn-device-identity.spec.ts](../tests/cn-device-identity.spec.ts)：复刻
+`versions\<v>\resources\app.asar.unpacked\...` 的临时目录布局、注入假令牌源（不 spawn、不读真机），
+逐条钉住各端点的头、失败关闭（`fetch` 调用数为 0）与旧/国际版 wire 不变。
+
 - **不是在正文里找原因**：这条链路的 `11128` 与消息内容无关——干净最小请求同样被拒。反过来，`neutralizeChannelSignature()` 修不了它，别把两件事混成一条。
 - **`X-Trace-ID` 不是 UUID**，另外四个才是。独立复现（2026-10-24）显示只发三个 `X-Conversation-*` 当前也能过，但**没有据此收窄**：网关最可能收紧的正是 trace-id 格式，届时最小集又会坏掉。
 - **`probeEffort()` 共用 `chatHeaders()`**，所以这条链路修好后，国际版的推理档位探测从「静默 `unknown` / `efforts: []`」一并恢复。它是同一次修复的副作用，不是另一件事。
@@ -287,7 +322,7 @@ src/
 - **探测记录的账号归属**：每条观测绑定产生它的账号，切换账号后旧账号的观测不消失（留在盘上）但不再被读出。
 - **默认档位必须是档位集成员**（`resolveDefaultEffort`，`src/probe/efforts.ts`）：报一个档位集之外的档位，会让每个省略档位的请求以 `UNSUPPORTED_REASONING_EFFORT` 失败——判据的"集合内兜底"（声明优先 → `high` → 集合首项）不是实现细节，是用户可感知行为的契约。
 - **`chatStream` 对两个 region 都做请求体归一化**（`src/protocol/client.ts`）：`off` 的 strip 与渠道签名中性化都住在共享层，region 只决定国际版额外补的首条 `system` 消息。改成"CN 原样透传"会让国内版重新把 `off` 与固定句发到 wire 上（issue #13 与 2026-10-21 的 `11128` 都是这个故障形态）。
-- **默认渠道身份头组只注入 global**（`src/protocol/client.ts` 的 `channelIdentityHeaders()`）：地区判据与 `chatBase()` 一致。
+- **默认渠道身份头组只注入 global**（`src/protocol/client.ts` 的 `channelIdentityHeaders()`）：地区判据与 `chatBase()` 一致。国内版在解析到 Windows 5.13.x 桌面身份时改发另一套 `cnChatIdentityHeaders()`（见上节），两者不叠加；`client-identity.ts` 的 fallback/注入结果永不带 `desktop`。
 - **错误文本里不得出现 `401` / `403`，除非失败真是鉴权类**（`src/llm/shim.ts` 的 `failureMessage()`）：宿主按文本分类，`AUTH` 会覆盖掉真实原因。判据在 `tests/shim.spec.ts`。
 - **`thinkingLevelMap.off` 保持字符串 `'off'`，`'none'` 两版透传**（`src/llm/adapter.ts` / `dropUnsupportedEffort`）：前者是选择器里 Off 档存在的唯一条件，后者是用户显式选择、不由适配层代删。
 

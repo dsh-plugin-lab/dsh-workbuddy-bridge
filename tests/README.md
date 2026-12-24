@@ -10,6 +10,9 @@
 - catalog-store.spec.ts
 - chat-identity-wire.spec.ts —— chat / probe 的身份头硬编码在 wire 上（UA 形态、共享头族逐字节不变），
   以及国际版渠道身份头组：五头形态、每请求重新生成、`X-Trace-ID` 反 UUID、CN 无五头
+- cn-device-identity.spec.ts —— Windows CN 桌面设备身份：分阶段安装发现（临时目录、注入注册表根）、
+  Turing 令牌缓存/单飞/退避/超时、chat/probe/refresh 失败关闭（`fetch` 调用数为 0）与官方请求头、
+  目录/积分的 axios 形态、旧 wire 与国际版不受影响
 - client-identity.spec.ts
 - credit-log.spec.ts
 - credit-route.spec.ts

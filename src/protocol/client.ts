@@ -15,6 +15,18 @@ import {
   resolveChatIdentity,
   type ChatIdentity,
 } from './client-identity.ts'
+import {
+  cnDeviceTokenBypass,
+  cnDeviceTokenUnavailable,
+  getCnDeviceToken,
+  type CnDesktopIdentity,
+} from './cn-device-identity.ts'
+import {
+  cnChatIdentityHeaders,
+  cnClientIdentityHeaders,
+  cnRefreshIdentityHeaders,
+  cnServiceHeaders,
+} from './cn-official-headers.ts'
 import { classifyUpstreamError } from './errors.ts'
 import type { WorkBuddyCredential } from '../credential/store.ts'
 import type { ProbeAttempt } from '../probe/probe.ts'
@@ -28,7 +40,7 @@ export type WorkBuddyRegion = 'cn' | 'global'
 
 /** Upstream failure classes the shim maps onto distinct HTTP answers. */
 export type UpstreamErrorKind =
-  'hard_credit' | 'soft_rate' | 'session_dead' | 'not_found' | 'server' | 'client'
+  'hard_credit' | 'soft_rate' | 'session_dead' | 'not_found' | 'server' | 'client' | 'device_token'
 
 /** One CLI-usable model as the upstream catalog describes it. */
 export interface WorkBuddyUpstreamModel {
@@ -352,13 +364,17 @@ function originReferer(credential: WorkBuddyCredential): string {
 }
 
 /** Headers every upstream request shares. */
-function commonHeaders(credential: WorkBuddyCredential): Record<string, string> {
+function commonHeaders(
+  credential: WorkBuddyCredential,
+  desktop?: CnDesktopIdentity,
+): Record<string, string> {
   return {
     Accept: 'application/json, text/plain, */*',
     'X-Requested-With': 'XMLHttpRequest',
     Origin: originReferer(credential),
     Referer: `${originReferer(credential)}/`,
-    'User-Agent': CLIENT_UA,
+    'User-Agent': desktop === undefined ? CLIENT_UA : chatUserAgent(desktop, 'cn'),
+    ...(desktop === undefined ? {} : cnClientIdentityHeaders(desktop)),
   }
 }
 
@@ -401,9 +417,14 @@ function channelIdentityHeaders(): Record<string, string> {
  * it is absent the shared CLI-form UA applies. Refresh shares `commonHeaders`
  * but never this override, so the two paths cannot drift into each other.
  */
-function chatHeaders(credential: WorkBuddyCredential, userAgent?: string): Record<string, string> {
+function chatHeaders(
+  credential: WorkBuddyCredential,
+  userAgent?: string,
+  conversationId?: string,
+  desktop?: CnDesktopIdentity,
+): Record<string, string> {
   const headers: Record<string, string> = {
-    ...commonHeaders(credential),
+    ...commonHeaders(credential, desktop),
     ...(userAgent === undefined ? {} : { 'User-Agent': userAgent }),
     'Content-Type': 'application/json',
     // 安全红线：chat 请求绝不携带 refresh token。
@@ -415,19 +436,27 @@ function chatHeaders(credential: WorkBuddyCredential, userAgent?: string): Recor
       ? { 'X-No-Department-Info': '1' }
       : { 'X-Domain': credential.domain }),
     'X-Product': 'SaaS',
-    // Intl channel verification rejects requests missing the trace/conversation
-    // identity quintet (400/11128); CN accepts without it, so stay conditional.
-    ...(regionOf(credential.domain) === 'global' ? channelIdentityHeaders() : {}),
+    // The CN desktop (5.13.x) sends its own conversation identity + trace
+    // family; the international gateway verifies the separate quintet.
+    ...(desktop === undefined
+      ? regionOf(credential.domain) === 'global'
+        ? channelIdentityHeaders()
+        : {}
+      : cnChatIdentityHeaders(desktop, conversationId)),
   }
   return headers
 }
 
 /** Refresh-endpoint headers; X-Refresh-Token appears here and nowhere else. */
-function refreshHeaders(credential: WorkBuddyCredential): Record<string, string> {
+function refreshHeaders(
+  credential: WorkBuddyCredential,
+  desktop?: CnDesktopIdentity,
+): Record<string, string> {
   const headers: Record<string, string> = {
-    ...commonHeaders(credential),
+    ...commonHeaders(credential, desktop),
     'X-Refresh-Token': credential.refreshToken,
     'X-Auth-Refresh-Source': 'workbuddy',
+    ...(desktop === undefined ? {} : cnRefreshIdentityHeaders(desktop)),
   }
   if (credential.enterpriseId !== undefined && credential.enterpriseId !== '') {
     headers['X-Enterprise-Id'] = credential.enterpriseId
@@ -436,11 +465,19 @@ function refreshHeaders(credential: WorkBuddyCredential): Record<string, string>
 }
 
 /** Billing request headers. */
-function billingHeaders(credential: WorkBuddyCredential): Record<string, string> {
+function billingHeaders(
+  credential: WorkBuddyCredential,
+  desktop?: CnDesktopIdentity,
+): Record<string, string> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${credential.accessToken}`,
     Accept: 'application/json',
     'Content-Type': 'application/json',
+    ...(desktop === undefined
+      ? {}
+      : {
+          ...cnServiceHeaders(desktop),
+        }),
   }
   if (credential.uid !== '') headers['X-User-Id'] = credential.uid
   if (credential.enterpriseId !== undefined && credential.enterpriseId !== '') {
@@ -1019,6 +1056,33 @@ export class WorkBuddyUpstreamClient {
   }
 
   /**
+   * The installed Windows CN desktop identity, when the configured resolver
+   * yields one. Never throws: a resolver failure means "legacy wire" for the
+   * auxiliary calls, exactly as it means "fallback identity" for chat.
+   */
+  private async desktopIdentity(): Promise<CnDesktopIdentity | undefined> {
+    try {
+      return (await this.resolveChatIdentity('cn')).desktop
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Best-effort `X-Device-Token` for catalog/billing calls: those endpoints are
+   * not gated, so they carry the token only when one is already cached (the
+   * startup warm-up fills it) and never start a lookup or fail.
+   */
+  private async optionalDeviceTokenHeaders(
+    desktop: CnDesktopIdentity | undefined,
+  ): Promise<Record<string, string>> {
+    if (desktop === undefined) return {}
+    if (cnDeviceTokenBypass()) return {}
+    const token = await getCnDeviceToken(1200)
+    return token === undefined ? {} : { 'X-Device-Token': token }
+  }
+
+  /**
    * POST the chat endpoint; a successful answer is the raw SSE response.
    *
    * This is the one place every chat request converges on (the loopback shim,
@@ -1043,17 +1107,33 @@ export class WorkBuddyUpstreamClient {
     // resolver included — degrades to the desktop fallback form (built-in
     // version, no CLI segment), never to the legacy CLI UA.
     let userAgent: string
+    let desktop: CnDesktopIdentity | undefined
     try {
-      userAgent = chatUserAgent(await this.resolveChatIdentity(region), region)
+      const identity = await this.resolveChatIdentity(region)
+      userAgent = chatUserAgent(identity, region)
+      desktop = region === 'cn' ? identity.desktop : undefined
     } catch {
       userAgent = chatUserAgent(fallbackChatIdentity(region), region)
+    }
+    // A 5.13.x CN desktop identity gates every chat request: the gateway admits
+    // one tokenless attempt and then revokes the desktop session. Fail closed
+    // (do not call fetch) when no X-Device-Token can be produced.
+    let deviceToken: string | undefined
+    if (desktop !== undefined && !cnDeviceTokenBypass()) {
+      deviceToken = await getCnDeviceToken(5000)
+      if (deviceToken === undefined) {
+        const message = cnDeviceTokenUnavailable()
+        this.reportOutcome({ status: 0, message })
+        return { ok: false, status: 0, kind: 'device_token', message }
+      }
     }
     const body =
       region === 'global' ? prepareInternationalChatBody(bodyJson) : prepareChatBody(bodyJson)
     const url = `${chatBase(credential)}/v2/chat/completions`
     const headers: Record<string, string> = {
-      ...chatHeaders(credential, userAgent),
+      ...chatHeaders(credential, userAgent, conversationId, desktop),
       ...(conversationId === undefined ? {} : { 'X-Conversation-ID': conversationId }),
+      ...(deviceToken === undefined ? {} : { 'X-Device-Token': deviceToken }),
       Authorization: `Bearer ${credential.accessToken}`,
     }
     // The hook runs after headers and body are final and before the fetch, so a
@@ -1119,9 +1199,18 @@ export class WorkBuddyUpstreamClient {
 
   /** POST the token-refresh endpoint; the caller merges the outcome. */
   async refreshToken(credential: WorkBuddyCredential): Promise<WorkBuddyRefreshOutcome> {
+    const desktop = regionOf(credential.domain) === 'cn' ? await this.desktopIdentity() : undefined
+    let deviceToken: string | undefined
+    if (desktop !== undefined && !cnDeviceTokenBypass()) {
+      deviceToken = await getCnDeviceToken(5000)
+      if (deviceToken === undefined) throw new Error(cnDeviceTokenUnavailable())
+    }
     const response = await fetch(`${chatBase(credential)}/v2/plugin/auth/token/refresh`, {
       method: 'POST',
-      headers: refreshHeaders(credential),
+      headers: {
+        ...refreshHeaders(credential, desktop),
+        ...(deviceToken === undefined ? {} : { 'X-Device-Token': deviceToken }),
+      },
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
     const envelope = await readEnvelope(response)
@@ -1181,14 +1270,32 @@ export class WorkBuddyUpstreamClient {
     // injects a resolver so tests never read the real filesystem, and calling
     // the module function directly made that seam inert.
     const appVersion = international ? await this.resolveAppVersion() : undefined
+    const desktop = international ? undefined : await this.desktopIdentity()
+    const device = await this.optionalDeviceTokenHeaders(desktop)
     const response = await fetch(`${chatBase(credential)}/v3/config`, {
       headers: {
         Authorization: `Bearer ${credential.accessToken}`,
-        Accept: 'application/json',
-        Origin: originReferer(credential),
-        Referer: `${originReferer(credential)}/`,
-        ...(international ? { 'X-Requested-With': 'XMLHttpRequest', 'X-Product': 'SaaS' } : {}),
-        'User-Agent': appVersion === undefined ? CLIENT_UA : appUserAgent(appVersion.version),
+        ...(international
+          ? {
+              Accept: 'application/json',
+              Origin: originReferer(credential),
+              Referer: `${originReferer(credential)}/`,
+              'X-Requested-With': 'XMLHttpRequest',
+              'X-Product': 'SaaS',
+              'User-Agent': appVersion === undefined ? CLIENT_UA : appUserAgent(appVersion.version),
+            }
+          : {
+              Accept: 'application/json',
+              Origin: originReferer(credential),
+              Referer: `${originReferer(credential)}/`,
+              ...(desktop === undefined
+                ? { 'User-Agent': CLIENT_UA }
+                : {
+                    'User-Agent': chatUserAgent(desktop, 'cn'),
+                    ...cnClientIdentityHeaders(desktop),
+                  }),
+              ...device,
+            }),
       },
       signal:
         signal === undefined
@@ -1241,13 +1348,18 @@ export class WorkBuddyUpstreamClient {
     signal?: AbortSignal,
   ): Promise<ReadonlyMap<string, readonly string[]> | undefined> {
     try {
+      const desktop = await this.desktopIdentity()
+      const device = await this.optionalDeviceTokenHeaders(desktop)
       const response = await fetch(`${chatBase(credential)}/console/enterprises/personal/models`, {
         headers: {
           Authorization: `Bearer ${credential.accessToken}`,
           Accept: 'application/json',
           Origin: originReferer(credential),
           Referer: `${originReferer(credential)}/`,
-          'User-Agent': CLIENT_UA,
+          ...(desktop === undefined
+            ? { 'User-Agent': CLIENT_UA }
+            : { 'User-Agent': chatUserAgent(desktop, 'cn'), ...cnClientIdentityHeaders(desktop) }),
+          ...device,
         },
         signal:
           signal === undefined
@@ -1315,9 +1427,11 @@ export class WorkBuddyUpstreamClient {
         date.getMinutes().toString().padStart(2, '0'),
         date.getSeconds().toString().padStart(2, '0'),
       ].join(':')
+    const desktop = regionOf(credential.domain) === 'cn' ? await this.desktopIdentity() : undefined
+    const device = await this.optionalDeviceTokenHeaders(desktop)
     const response = await fetch(`${billingBase(credential)}/v2/billing/meter/get-user-resource`, {
       method: 'POST',
-      headers: billingHeaders(credential),
+      headers: { ...billingHeaders(credential, desktop), ...device },
       body: JSON.stringify({
         PageNumber: 1,
         PageSize: 100,
@@ -1387,9 +1501,11 @@ export class WorkBuddyUpstreamClient {
    * response body may describe the account's usage.
    */
   private async fetchEnterpriseCredits(credential: WorkBuddyCredential): Promise<WorkBuddyCredits> {
+    const desktop = await this.desktopIdentity()
+    const device = await this.optionalDeviceTokenHeaders(desktop)
     const response = await fetch(`${CN_BILLING_BASE}/v2/billing/meter/get-enterprise-user-usage`, {
       method: 'POST',
-      headers: billingHeaders(credential),
+      headers: { ...billingHeaders(credential, desktop), ...device },
       body: JSON.stringify({}),
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
@@ -1494,16 +1610,27 @@ export class WorkBuddyUpstreamClient {
     // never present two different clients, and a thrown resolver degrades to
     // the desktop fallback form exactly as in `chatStream`.
     let userAgent: string
+    let desktop: CnDesktopIdentity | undefined
     try {
-      userAgent = chatUserAgent(
-        await this.resolveChatIdentity(international ? 'global' : 'cn'),
-        international ? 'global' : 'cn',
-      )
+      const identity = await this.resolveChatIdentity(international ? 'global' : 'cn')
+      userAgent = chatUserAgent(identity, international ? 'global' : 'cn')
+      desktop = international ? undefined : identity.desktop
     } catch {
       userAgent = chatUserAgent(
         fallbackChatIdentity(international ? 'global' : 'cn'),
         international ? 'global' : 'cn',
       )
+    }
+    let deviceToken: string | undefined
+    if (desktop !== undefined && !cnDeviceTokenBypass()) {
+      deviceToken = await getCnDeviceToken(5000)
+      if (deviceToken === undefined) {
+        return {
+          status: 0,
+          streamed: false,
+          detail: `workbuddy CN device identity unavailable: ${cnDeviceTokenUnavailable()}`,
+        }
+      }
     }
     const payload: Record<string, unknown> = {
       model,
@@ -1521,7 +1648,8 @@ export class WorkBuddyUpstreamClient {
       response = await fetch(`${chatBase(credential)}/v2/chat/completions`, {
         method: 'POST',
         headers: {
-          ...chatHeaders(credential, userAgent),
+          ...chatHeaders(credential, userAgent, undefined, desktop),
+          ...(deviceToken === undefined ? {} : { 'X-Device-Token': deviceToken }),
           Authorization: `Bearer ${credential.accessToken}`,
         },
         body: JSON.stringify(payload),

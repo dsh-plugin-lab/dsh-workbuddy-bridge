@@ -143,6 +143,8 @@ Mechanism and trade-offs in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 The bridge reuses a prompt cache identifier per DSH session for `hy4std`, `hy4flash`, and `hy4flash-free` in both CN and Global. To disable this behavior, set `WORKBUDDY_HY4_CACHE_AFFINITY=0` before starting the host.
 
+On Windows, when an installed WorkBuddy 5.13.x desktop is detected, the CN variant sends requests with the official desktop identity and mints `X-Device-Token` through the Turing SDK bundled with that installation. If no token can be produced the request is not sent (HTTP 503) so the desktop session is not revoked; for diagnosis, setting `WORKBUDDY_CN_DEVICE_TOKEN=off` before starting the host temporarily skips the token stage (not recommended). See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for platform scope and details.
+
 A group without credentials does not appear. This plugin supports the **DSH 0.3.0 and 0.4.0 host lines** — the exact range
 of each family lives in `engines.dsh` in [package.json](package.json) and is deliberately not copied here.
 Platform support, where the model catalog comes from and known gaps
