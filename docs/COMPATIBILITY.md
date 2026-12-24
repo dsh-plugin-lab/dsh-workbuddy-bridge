@@ -35,6 +35,37 @@ WorkBuddy 5.13 把登录凭据从旧的 `CodeBuddyExtension/Data/Public/auth` �
 （判据：[tests/staged-runtime.spec.ts](../tests/staged-runtime.spec.ts)）；没有该目录的
 旧布局行为不变。
 
+## 国内版桌面设备身份（Windows，WorkBuddy 5.13.x）
+
+国内网关自 5.13.x 桌面端起校验设备身份：请求带官方桌面身份头与 `X-Device-Token`（由本机
+已安装的 WorkBuddy 自带 Turing Shield SDK 用 `turingSdk.channelId` 生成，官方约每 5 分钟刷新）。
+缺令牌的 CN chat 第一次可能被放行，随后会话被吊销，表现是插件登录快速失效。
+
+- **发现**：只在该插件运行于 Windows、且能用无注入路径找到带 `native\turing-sdk\index.cjs`
+  的分阶段安装时启用。候选根目录 = `WORKBUDDY_APP_ROOT`（显式覆盖，只查这一处）或
+  `%ProgramFiles%\WorkBuddy`、`%ProgramFiles(x86)%\WorkBuddy`、
+  `%LOCALAPPDATA%\Programs\WorkBuddy` 加卸载注册表（`reg.exe` 三个 Uninstall hive）找到的安装根。
+  版本取 `versions\` 下数值最新且带 SDK 的目录；`cli\package.json` 提供内置 CLI 版本
+  （UA 的 `CLI/<v>` 段），`cli\product.json` 提供 `applicationName` 与 `turingSdk.channelId`。
+- **请求头**：CN 的 chat/probe 带三段式 UA（`WorkBuddy/<桌面版本> WorkBuddy/<桌面版本> CLI/<CLI版本>`）、
+  `X-Client-Version` / `X-Client-Platform: windows` / `X-Client-Product`、`X-Agent-*`、
+  `X-IDE-*`、`X-Private-Data`、`X-Conversation-ID` / `X-Conversation-Request-ID` /
+  `X-Conversation-Message-ID` / `X-Request-ID` / `X-Root-Request-ID`（逐请求生成，HY4 缓存会话
+  仍复用稳定的 `X-Conversation-ID`）、8 个 `X-Stainless-*` 与 OTel/b3 trace 头族；refresh 带
+  `X-CodeBuddy-Request`、`X-IDE-*`、`Accept-Language: zh-CN`、32-hex `X-Request-ID` 与 trace 头族；
+  目录与积分走桌面后台服务形态（`axios/1.16.1`、`X-Request-ID`、`X-Client-*`，不带 trace 头）。
+- **令牌生命周期**：只在内存缓存（不落盘、不打日志、不进错误文案）；单飞并发查询；软 TTL 4 分钟；
+  失败按 30 秒起指数退避至 5 分钟，失败期间保留旧令牌继续用；插件启动时在后台预热。
+  SDK 在短生命周期子进程（`workbuddy-turing-worker.cjs`，随构建产物发布在 `lib/` 旁）里加载，
+  原生加载失败、挂起或崩溃不会拖垮宿主。
+- **失败关闭**：CN chat / probe / refresh 取不到令牌时**不发出请求**；chat 返回类别 `device_token`
+  （宿主 shim 映射为 HTTP 503），probe 返回 `status: 0` 且 `streamed: false`，refresh 抛错不调用
+  `fetch`。目录与积分接口本身不被网关门禁，令牌只是尽力附带（没有就不带，不阻断）。
+- **诊断旁路**：启动宿主前设置 `WORKBUDDY_CN_DEVICE_TOKEN=off` 会跳过令牌阶段（仍发官方身份头），
+  **仅用于排障**，正常使用不建议开启。
+- **平台范围**：仅 Windows CN 安装生效；macOS CN、Linux、WSL 与国际版维持原有请求形状（无这些头、
+  无令牌门禁）。测试注入的 `resolveChatIdentity` 不带 `desktop` 时同样维持旧 wire。
+
 ## 模型目录来源
 
 - **国内版**：走官方 CLI 同款接口。
@@ -44,4 +75,8 @@ WorkBuddy 5.13 把登录凭据从旧的 `CodeBuddyExtension/Data/Public/auth` �
 
 - **无凭据时该版模型分组不再显示** —— 插件不展示一份选了必然报错的兜底列表。
 - **企业账号积分目前仅覆盖国内版**。
+- **CN 桌面设备身份只覆盖 Windows**：macOS CN 仍按旧形状发请求（未修复该平台的设备身份校验）；
+  Linux/WSL 无官方桌面安装可发现，同样维持旧行为。
+- **Turing SDK 子进程与注册表发现**只在 Windows 真实安装上可用；CI 只覆盖注入 seam 的离线判据
+  （[tests/cn-device-identity.spec.ts](../tests/cn-device-identity.spec.ts)）。
 - **TUI 无手动检测**（界面能力，非平台缺口）。

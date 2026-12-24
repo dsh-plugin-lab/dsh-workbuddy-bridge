@@ -134,6 +134,9 @@ export default [
     fixedExtension: false,
     dts: true,
     clean: true,
+    // The Turing SDK worker runs as its own Node process; it is not part of a
+    // bundle and must sit next to `lib/index.js` (resolved via import.meta.url).
+    copy: [{ from: 'src/protocol/workbuddy-turing-worker.cjs', to: 'lib', flatten: true }],
     define: VERSION_DEFINE,
     deps: {
       neverBundle: [

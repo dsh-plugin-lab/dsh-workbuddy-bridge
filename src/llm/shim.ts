@@ -156,6 +156,7 @@ const KIND_STATUS: Readonly<Record<UpstreamErrorKind, number>> = {
   not_found: 502,
   server: 502,
   client: 400,
+  device_token: 503,
 }
 
 /**
@@ -245,7 +246,17 @@ function failureMessage(result: {
       ? `${head} (http ${result.status}): ${reason}`
       : `${head}: ${reason}`
   const gated = isChannelGateBody(result.message) ? `${line}${channelGateHint()}` : line
-  return isPlanLimitBody(result.message) ? `${gated}${PLAN_LIMIT_HINT}` : gated
+  const planLimited = isPlanLimitBody(result.message) ? `${gated}${PLAN_LIMIT_HINT}` : gated
+  if (result.kind === 'device_token') {
+    return (
+      `${planLimited} — 本机 WorkBuddy 的设备校验令牌未取到，已阻止发送（以免桌面端被踢下线）。` +
+      '请确认 WorkBuddy 5.13.x 已安装且可运行，然后重试；诊断时可用 WORKBUDDY_CN_DEVICE_TOKEN=off 临时跳过' +
+      '（不推荐，会缺少 X-Device-Token）' +
+      ' / no X-Device-Token could be generated; the request was not sent to protect the desktop session' +
+      ' — install or update WorkBuddy 5.13.x and retry (diagnostic bypass: WORKBUDDY_CN_DEVICE_TOKEN=off, not recommended)'
+    )
+  }
+  return planLimited
 }
 
 /** Read a request body with a size cap; over-limit bodies fail the request. */ function readBody(

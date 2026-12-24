@@ -14,7 +14,7 @@ import z from '@deepseek-ai/schemastery'
 
 /** Upstream failure classes the shim maps onto distinct HTTP answers. */
 export type UpstreamErrorKind =
-  'hard_credit' | 'soft_rate' | 'session_dead' | 'not_found' | 'server' | 'client'
+  'hard_credit' | 'soft_rate' | 'session_dead' | 'not_found' | 'server' | 'client' | 'device_token'
 
 /** 一次已分类的上游失败。 */
 export interface UpstreamFailure {

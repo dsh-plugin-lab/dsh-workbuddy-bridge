@@ -42,6 +42,7 @@ import { WorkBuddyProbeService } from './probe/service.ts'
 import { resolveEfforts } from './probe/efforts.ts'
 import { WorkBuddyProbeStore, workbuddyProbePath } from './probe/store.ts'
 import { WorkBuddyUpstreamClient } from './protocol/client.ts'
+import { warmUpCnDeviceToken } from './protocol/cn-device-identity.ts'
 import { registerWorkBuddyStatusRoute } from './web/status.ts'
 import { registerWorkBuddyCreditRoute } from './web/credit.ts'
 import { createProbeKey, registerWorkBuddyProbeRoute } from './web/probe-route.ts'
@@ -499,6 +500,10 @@ function createVariantRuntime(
       recordChatOutcome(outcome.status, outcome.message)
     },
   })
+  // CN on Windows: start fetching the Turing device token in the background so
+  // the first chat request does not pay the SDK cold-start latency. Best-effort
+  // and cheap; a failure leaves the token gate to decide (fail closed).
+  if (variant.id === CN_VARIANT.id) warmUpCnDeviceToken()
   const store = new WorkBuddyCredentialStore({
     variant,
     // Read the volatile reference on every store read: an authFile edit made
