@@ -56,8 +56,9 @@ token），仍未更新则保留可用 token，过期后提示去桌面 App 重�
 - **请求头**：CN 的 chat/probe 带三段式 UA（`WorkBuddy/<桌面版本> WorkBuddy/<桌面版本> CLI/<CLI版本>`）、
   `X-Client-Version` / `X-Client-Platform: windows` / `X-Client-Product`、`X-Agent-*`、
   `X-IDE-*`、`X-Private-Data`、`X-Conversation-ID` / `X-Conversation-Request-ID` /
-  `X-Conversation-Message-ID` / `X-Request-ID` / `X-Root-Request-ID`（逐请求生成，HY4 缓存会话
-  仍复用稳定的 `X-Conversation-ID`）、8 个 `X-Stainless-*` 与 OTel/b3 trace 头族；refresh 带
+  `X-Conversation-Message-ID` / `X-Request-ID` / `X-Root-Request-ID`（probe 与无会话请求逐请求生成；
+  常规 DSH 会话聊天默认按「账号 + 模型 + 会话」复用稳定的 `X-Conversation-ID` 与 `X-Root-Request-ID`，
+  其余标识逐请求生成）、8 个 `X-Stainless-*` 与 OTel/b3 trace 头族；refresh 带
   `X-CodeBuddy-Request`、`X-IDE-*`、`Accept-Language: zh-CN`、32-hex `X-Request-ID` 与 trace 头族；
   目录与积分走桌面后台服务形态（`axios/1.16.1`、`X-Request-ID`、`X-Client-*`，不带 trace 头）。
 - **令牌生命周期**：只在内存缓存（不落盘、不打日志、不进错误文案）；单飞并发查询；软 TTL 4 分钟；

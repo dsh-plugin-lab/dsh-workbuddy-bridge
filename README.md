@@ -128,7 +128,7 @@ WorkBuddy 接口不保证档位信息可靠——有的模型**接受** `reasoni
 
 ## 兼容与限制
 
-国内版和国际版的 `hy4std`、`hy4flash`、`hy4flash-free` 默认按 DSH 会话复用提示词缓存标识。排障时，在启动宿主前设置 `WORKBUDDY_HY4_CACHE_AFFINITY=0` 可关闭此行为。
+国内版和国际版的所有目录模型默认按「账号 + 模型 + DSH 会话」复用提示词缓存标识 `X-Conversation-ID`（同一会话切换模型仍彼此隔离，新增模型不再依赖静态白名单）。排障时，在启动宿主前将 `WORKBUDDY_CACHE_AFFINITY` 或兼容旧名 `WORKBUDDY_HY4_CACHE_AFFINITY` 任一设为精确字符串 `0` 即可关闭（两者任一为 `0` 均关闭）。
 
 国内版（Windows）检测到本机装有 WorkBuddy 5.13.x 桌面端时，按官方桌面身份发送请求，并用该安装自带的 Turing SDK 生成 `X-Device-Token`。取不到令牌时请求不会发出（返回 503，以免桌面端登录被踢下线）；排障时在启动宿主前设置 `WORKBUDDY_CN_DEVICE_TOKEN=off` 可临时跳过令牌阶段（不推荐）。平台范围与细节见 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。
 

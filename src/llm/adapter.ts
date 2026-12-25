@@ -28,7 +28,7 @@ import type { WorkBuddyCatalog, WorkBuddyModelInfo } from '../catalog/index.ts'
 import type { WorkBuddyProbeRecord } from '../probe/store.ts'
 import { resolveDefaultEffort, resolveEfforts } from '../probe/efforts.ts'
 import { CACHE_SESSION_HEADER, type WorkBuddyShim } from '../llm/shim.ts'
-import { normalizeCredits } from '../protocol/client.ts'
+import { cacheAffinityEnabled, normalizeCredits } from '../protocol/client.ts'
 
 /** Provider route this bundle owns. */
 export const WORKBUDDY_PROVIDER = 'workbuddy'
@@ -330,7 +330,7 @@ export function createWorkBuddyAdapter(options: WorkBuddyAdapterOptions): WorkBu
       profiles: () => profiles,
       auth: INERT_AUTH,
       prepareHeaders({ sessionId }, headers) {
-        if (sessionId && process.env['WORKBUDDY_HY4_CACHE_AFFINITY'] !== '0') {
+        if (sessionId && cacheAffinityEnabled()) {
           headers.set(CACHE_SESSION_HEADER, createHash('sha256').update(sessionId).digest('hex'))
         }
         return headers

@@ -259,7 +259,7 @@ src/
 
 `chatHeaders()` 与 `chatBase()` 使用同一地区判据 `regionOf(credential.domain)`。国际版默认逐请求生成上表五个标识，国内版默认省略这组标识。
 
-对于启用缓存标识复用的 HY4 聊天，适配器通过本地请求头把 DSH 会话 ID 的摘要传给 shim。shim 用实际账号 UID、企业、区域、模型和会话摘要派生稳定的 `X-Conversation-ID`。国内版只补这一个头，国际版复用这个头的值，其余四个标识仍逐请求生成。缺少会话 ID 或 UID 时沿用默认请求头。适用模型和关闭开关见 [README](../README.md#兼容与限制)。
+对于启用缓存标识复用的聊天（默认覆盖所有目录模型，probe 不参与会话复用），适配器通过本地请求头把 DSH 会话 ID 的摘要传给 shim。shim 用实际账号 UID、企业、区域、模型和会话摘要派生稳定的 `X-Conversation-ID`（同一账号/模型/会话内复用，跨模型仍彼此隔离，不再维护静态模型白名单）。非 5.13.x 国内版只补这一个头，5.13.x Windows 国内版按既有桌面头组同步写入 `X-Conversation-ID` 与 `X-Root-Request-ID`，国际版复用这个头的值，其余标识仍逐请求生成。缺少会话 ID、空白模型名或空 UID 时沿用默认请求头。关闭开关及优先级见 [README](../README.md#兼容与限制)。
 
 ### 国内版桌面设备身份（Windows，WorkBuddy 5.13.x）
 
@@ -300,7 +300,7 @@ macOS CN 与 Linux/WSL 维持旧 wire；只有 `client-identity.ts` 在 Windows 
 - **`X-Trace-ID` 不是 UUID**，另外四个才是。独立复现（2026-10-24）显示只发三个 `X-Conversation-*` 当前也能过，但**没有据此收窄**：网关最可能收紧的正是 trace-id 格式，届时最小集又会坏掉。
 - **`probeEffort()` 共用 `chatHeaders()`**，所以这条链路修好后，国际版的推理档位探测从「静默 `unknown` / `efforts: []`」一并恢复。它是同一次修复的副作用，不是另一件事。
 
-默认渠道身份用例核对国际版五个标识的形态、逐请求生成和国内版的默认请求头。HY4 缓存用例核对缓存标识的作用域，以及国内外两版从适配器到上游的请求头。[默认渠道身份用例](../tests/chat-identity-wire.spec.ts) · [HY4 缓存用例](../tests/cache-affinity.spec.ts)
+默认渠道身份用例核对国际版五个标识的形态、逐请求生成和国内版的默认请求头。会话缓存用例核对缓存标识的作用域，以及国内外两版（含 5.13.x 桌面头与关闭开关）从适配器到上游的请求头。[默认渠道身份用例](../tests/chat-identity-wire.spec.ts) · [会话缓存用例](../tests/cache-affinity.spec.ts)
 
 ## 失败文案：状态码会被宿主当成鉴权结论
 
