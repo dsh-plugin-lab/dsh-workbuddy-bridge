@@ -202,11 +202,14 @@ describe('catalog lifecycle', () => {
     })()
 
     await ctx.plugin(WorkBuddy, {})
+    // The invariant under test is the ordering (sampled concurrently above),
+    // not how fast the first catalog lands on a slow runner: give the wait
+    // room for the Windows identity discovery + fetch before declaring failure.
     await vi.waitFor(async () => {
       expect((await ctx.llm.listModels('workbuddy')).map((model) => model.id)).toEqual([
         'live-model',
       ])
-    })
+    }, 8_000)
     settled = true
     await sampler
 

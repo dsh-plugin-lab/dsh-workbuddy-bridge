@@ -202,12 +202,14 @@ function readInstallIdentity(install: CnStagedInstall): CnInstallIdentity | unde
 let installCache: CnInstallIdentity | undefined
 let installCachedAt = 0
 let installCacheKey = ''
+let discoveryInflight: Promise<CnDesktopIdentity | undefined> | undefined
 
 /** Reset cached discovery; tests only. */
 export function resetCnDeviceDiscoveryForTests(): void {
   installCache = undefined
   installCachedAt = 0
   installCacheKey = ''
+  discoveryInflight = undefined
 }
 
 /**
@@ -222,6 +224,21 @@ export function resetCnDeviceDiscoveryForTests(): void {
  */
 export async function resolveCnDesktopIdentity(
   input: CnDiscoveryInput = {},
+): Promise<CnDesktopIdentity | undefined> {
+  // In production (no injected input) the startup warm-up and the first
+  // catalog/chat call can arrive together; both would otherwise run the same
+  // registry scan, doubling the wait. Share one in-flight discovery.
+  if (Object.keys(input).length > 0) return await discoverCnDesktopIdentity(input)
+  if (discoveryInflight === undefined) {
+    discoveryInflight = discoverCnDesktopIdentity(input).finally(() => {
+      discoveryInflight = undefined
+    })
+  }
+  return await discoveryInflight
+}
+
+async function discoverCnDesktopIdentity(
+  input: CnDiscoveryInput,
 ): Promise<CnDesktopIdentity | undefined> {
   const platform = input.platform ?? process.platform
   if (platform !== 'win32') return undefined
