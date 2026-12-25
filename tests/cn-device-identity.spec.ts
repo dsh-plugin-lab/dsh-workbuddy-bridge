@@ -578,6 +578,8 @@ describe('CN refresh with a 5.13.x desktop', () => {
 describe('CN catalog/billing with a 5.13.x desktop', () => {
   it('catalog sends the desktop UA + X-Client-* and includes the cached device token', async () => {
     setCnDeviceTokenSourceForTests(async () => 'tk')
+    // Catalog carries the token only when it is already cached: warm it first.
+    await getCnDeviceToken(100)
     const wire = captureFetch(
       JSON.stringify({
         code: 0,
@@ -622,6 +624,7 @@ describe('CN catalog/billing with a 5.13.x desktop', () => {
 
   it('billing uses the axios UA with X-Client-* and no trace headers or X-Requested-With', async () => {
     setCnDeviceTokenSourceForTests(async () => 'tk')
+    await getCnDeviceToken(100)
     const wire = captureFetch(
       JSON.stringify({ code: 0, msg: 'ok', data: { Response: { Data: { Accounts: [] } } } }),
     )

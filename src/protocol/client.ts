@@ -19,6 +19,7 @@ import {
   cnDeviceTokenBypass,
   cnDeviceTokenUnavailable,
   getCnDeviceToken,
+  peekCnDeviceToken,
   type CnDesktopIdentity,
 } from './cn-device-identity.ts'
 import {
@@ -1071,14 +1072,14 @@ export class WorkBuddyUpstreamClient {
   /**
    * Best-effort `X-Device-Token` for catalog/billing calls: those endpoints are
    * not gated, so they carry the token only when one is already cached (the
-   * startup warm-up fills it) and never start a lookup or fail.
+   * startup warm-up fills it) and never start a lookup, wait, or fail.
    */
-  private async optionalDeviceTokenHeaders(
+  private optionalDeviceTokenHeaders(
     desktop: CnDesktopIdentity | undefined,
-  ): Promise<Record<string, string>> {
+  ): Record<string, string> {
     if (desktop === undefined) return {}
     if (cnDeviceTokenBypass()) return {}
-    const token = await getCnDeviceToken(1200)
+    const token = peekCnDeviceToken()
     return token === undefined ? {} : { 'X-Device-Token': token }
   }
 
@@ -1271,7 +1272,7 @@ export class WorkBuddyUpstreamClient {
     // the module function directly made that seam inert.
     const appVersion = international ? await this.resolveAppVersion() : undefined
     const desktop = international ? undefined : await this.desktopIdentity()
-    const device = await this.optionalDeviceTokenHeaders(desktop)
+    const device = this.optionalDeviceTokenHeaders(desktop)
     const response = await fetch(`${chatBase(credential)}/v3/config`, {
       headers: {
         Authorization: `Bearer ${credential.accessToken}`,
@@ -1349,7 +1350,7 @@ export class WorkBuddyUpstreamClient {
   ): Promise<ReadonlyMap<string, readonly string[]> | undefined> {
     try {
       const desktop = await this.desktopIdentity()
-      const device = await this.optionalDeviceTokenHeaders(desktop)
+      const device = this.optionalDeviceTokenHeaders(desktop)
       const response = await fetch(`${chatBase(credential)}/console/enterprises/personal/models`, {
         headers: {
           Authorization: `Bearer ${credential.accessToken}`,
@@ -1428,7 +1429,7 @@ export class WorkBuddyUpstreamClient {
         date.getSeconds().toString().padStart(2, '0'),
       ].join(':')
     const desktop = regionOf(credential.domain) === 'cn' ? await this.desktopIdentity() : undefined
-    const device = await this.optionalDeviceTokenHeaders(desktop)
+    const device = this.optionalDeviceTokenHeaders(desktop)
     const response = await fetch(`${billingBase(credential)}/v2/billing/meter/get-user-resource`, {
       method: 'POST',
       headers: { ...billingHeaders(credential, desktop), ...device },
@@ -1502,7 +1503,7 @@ export class WorkBuddyUpstreamClient {
    */
   private async fetchEnterpriseCredits(credential: WorkBuddyCredential): Promise<WorkBuddyCredits> {
     const desktop = await this.desktopIdentity()
-    const device = await this.optionalDeviceTokenHeaders(desktop)
+    const device = this.optionalDeviceTokenHeaders(desktop)
     const response = await fetch(`${CN_BILLING_BASE}/v2/billing/meter/get-enterprise-user-usage`, {
       method: 'POST',
       headers: { ...billingHeaders(credential, desktop), ...device },
