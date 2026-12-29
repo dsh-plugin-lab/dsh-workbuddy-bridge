@@ -22,8 +22,10 @@
 
    国内版桌面设备身份（`X-Device-Token` + 官方桌面头，见 [COMPATIBILITY.md](COMPATIBILITY.md)）的离线判据在
    [tests/cn-device-identity.spec.ts](../tests/cn-device-identity.spec.ts)，只用注入 seam、**不 spawn 真 SDK**。
-   发版前还须在装有 WorkBuddy 5.13.x 的 Windows 真机确认：发现能读到安装、Turing SDK worker 能产出令牌、
-   真实 chat 能认证成功；未跑之前，Release notes / PR 评论不得声称"真机已验证"或把离线用例说成真机往返。
+   发版前还须在装有 WorkBuddy 5.13.x 的 Windows 真机确认：发现能读到安装、Turing SDK worker（由
+   `WorkBuddy-app.exe` 托管）能产出令牌、真实 chat 能认证成功，并在 chat 结束后持续观察桌面登录态
+   （至少 30–60 秒后复查业务/目录接口仍返回 200 且桌面端未被登出，避免遗漏 issue #67 的延迟吊销）；
+   未跑之前，Release notes / PR 评论不得声称"真机已验证"或把离线用例说成真机往返。
 
    这三条进不了 CI 是平台事实（见 [ci.yml](../.github/workflows/ci.yml) 的矩阵注释），所以它们只有在**这份清单里**才算数。
 

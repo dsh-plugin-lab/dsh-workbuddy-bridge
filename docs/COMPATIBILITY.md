@@ -51,8 +51,11 @@ token），仍未更新则保留可用 token，过期后提示去桌面 App 重�
   的分阶段安装时启用。候选根目录 = `WORKBUDDY_APP_ROOT`（显式覆盖，只查这一处）或
   `%ProgramFiles%\WorkBuddy`、`%ProgramFiles(x86)%\WorkBuddy`、
   `%LOCALAPPDATA%\Programs\WorkBuddy` 加卸载注册表（`reg.exe` 三个 Uninstall hive）找到的安装根。
-  版本取 `versions\` 下数值最新且带 SDK 的目录；`cli\package.json` 提供内置 CLI 版本
-  （UA 的 `CLI/<v>` 段），`cli\product.json` 提供 `applicationName` 与 `turingSdk.channelId`。
+  版本优先取 `versions\` 下数值最新、同时具备 `native\turing-sdk\index.cjs`、有效 `turingSdk.channelId`
+  与普通文件 `WorkBuddy-app.exe` 的目录；若机器上存在带 SDK 的 5.13.x 目录但缺少 `WorkBuddy-app.exe`，
+  仍按桌面身份进入失败关闭（不回退为无令牌的旧请求形态），修复桌面端安装后无需重启宿主即可恢复。
+  `cli\package.json` 提供内置 CLI 版本（UA 的 `CLI/<v>` 段），`cli\product.json` 提供
+  `applicationName` 与 `turingSdk.channelId`。
 - **请求头**：CN 的 chat/probe 带三段式 UA（`WorkBuddy/<桌面版本> WorkBuddy/<桌面版本> CLI/<CLI版本>`）、
   `X-Client-Version` / `X-Client-Platform: windows` / `X-Client-Product`、`X-Agent-*`、
   `X-IDE-*`、`X-Private-Data`、`X-Conversation-ID` / `X-Conversation-Request-ID` /
@@ -63,7 +66,8 @@ token），仍未更新则保留可用 token，过期后提示去桌面 App 重�
 - **令牌生命周期**：只在内存缓存（不落盘、不打日志、不进错误文案）；单飞并发查询；软 TTL 4 分钟；
   失败按 30 秒起指数退避至 5 分钟，失败期间保留旧令牌继续用；插件启动时在后台预热。
   SDK 在短生命周期子进程（`workbuddy-turing-worker.cjs`，随构建产物发布在 `lib/` 旁）里加载，
-  原生加载失败、挂起或崩溃不会拖垮宿主。
+  由所选分阶段目录内的 `WorkBuddy-app.exe`（`ELECTRON_RUN_AS_NODE=1`）启动，
+  避免由 Node.js 宿主加载 `TuringShieldSDK.dll` 触发会话异步吊销（issue #67），同时保证原生加载失败、挂起或崩溃不会拖垮宿主。
 - **失败关闭**：CN chat / probe / refresh 取不到令牌时**不发出请求**；chat 返回类别 `device_token`
   （宿主 shim 映射为 HTTP 503），probe 返回 `status: 0` 且 `streamed: false`，refresh 抛错不调用
   `fetch`。目录与积分接口本身不被网关门禁，令牌只是尽力附带（没有就不带，不阻断）。
