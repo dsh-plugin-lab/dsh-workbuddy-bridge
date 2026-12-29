@@ -791,6 +791,14 @@ describe('fetchTokenViaWorker', () => {
       // Restoring WorkBuddy-app.exe recovers automatically once the failure
       // backoff expires, without clearing the worker runner or restarting.
       await writeFile(runtimeExe, '', 'utf8')
+      const restored = await resolveCnDesktopIdentity({
+        platform: 'win32',
+        env: { WORKBUDDY_APP_ROOT: root },
+      })
+      expect(restored?.clientVersion).toBe('5.13.2')
+      // Still inside the 30 s backoff window: no worker call yet.
+      expect(await getCnDeviceToken(500)).toBeUndefined()
+      expect(execSpy).not.toHaveBeenCalled()
       const realNow = Date.now
       try {
         vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 31 * 1000)
