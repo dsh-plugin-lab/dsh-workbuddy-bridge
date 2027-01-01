@@ -24,8 +24,10 @@ import type { WorkBuddyProbeRecord } from '../src/probe/store.ts'
  */
 
 const CLEANUP: string[] = []
+const CONTEXTS: Context[] = []
 
 afterEach(async () => {
+  for (const ctx of CONTEXTS.splice(0)) await ctx.fiber.dispose()
   for (const path of CLEANUP.splice(0)) await rm(path, { recursive: true, force: true })
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
@@ -83,6 +85,7 @@ async function boot(options: {
   }
 
   const ctx = new Context()
+  CONTEXTS.push(ctx)
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(WorkBuddy, {})
   await vi.waitFor(() => {
@@ -137,7 +140,6 @@ describe('the default level the picker shows', () => {
     // An undeclared, unobserved row has no switch at all, so there is nothing
     // to pin and the picker legitimately still offers `Default`.
     expect(await defaultFor(ctx, 'hy3')).toBeUndefined()
-    void ctx.fiber.dispose()
   })
 
   it('reports one default per model, not one per provider', async () => {
@@ -149,7 +151,6 @@ describe('the default level the picker shows', () => {
     // declares no set, so it exposes no switch to default at all.
     expect(await defaultFor(ctx, 'glm-5.3-flash')).toBe('high')
     expect(await defaultFor(ctx, 'deepseek-v4-pro')).toBeUndefined()
-    void ctx.fiber.dispose()
   })
 
   it('never drifts from the offered set', async () => {
@@ -164,7 +165,6 @@ describe('the default level the picker shows', () => {
       const offered = resolved.reasoning?.efforts.map((level) => level.id) ?? []
       expect(offered).toContain(effort)
     }
-    void ctx.fiber.dispose()
   })
 })
 
@@ -173,7 +173,6 @@ describe('probe results merged into the provider', () => {
     const ctx = await boot({})
     // `auto` is the old-form shape: no declared set, no observation.
     expect(await effortsFor(ctx, 'hy3')).toBeUndefined()
-    void ctx.fiber.dispose()
   })
 
   it('grants exactly the verified spellings for a validating observation', async () => {
@@ -193,7 +192,6 @@ describe('probe results merged into the provider', () => {
     // `off` is never conferred by probing, even though the picker knows the level.
     expect(efforts).not.toContain('off')
     expect(efforts).not.toContain('minimal')
-    void ctx.fiber.dispose()
   })
 
   it('grants nothing for a non-validating observation', async () => {
@@ -209,7 +207,6 @@ describe('probe results merged into the provider', () => {
       }),
     })
     expect(await effortsFor(ctx, 'hy3')).toBeUndefined()
-    void ctx.fiber.dispose()
   })
 
   it('never overrides a declared set with an observation', async () => {
@@ -241,7 +238,6 @@ describe('probe results merged into the provider', () => {
     expect(efforts).toEqual(expected)
     // `medium` was in the fabricated observation's spirit; it appears only if declared.
     expect(efforts).not.toContain('medium')
-    void ctx.fiber.dispose()
   })
 
   it('ignores an observation whose fingerprint no longer matches the catalog', async () => {
@@ -257,6 +253,5 @@ describe('probe results merged into the provider', () => {
       }),
     })
     expect(await effortsFor(ctx, 'hy3')).toBeUndefined()
-    void ctx.fiber.dispose()
   })
 })
