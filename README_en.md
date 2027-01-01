@@ -141,7 +141,7 @@ Mechanism and trade-offs in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Compatibility and limits
 
-The bridge reuses a prompt cache identifier per DSH session for `hy4std`, `hy4flash`, and `hy4flash-free` in both CN and Global. To disable this behavior, set `WORKBUDDY_HY4_CACHE_AFFINITY=0` before starting the host.
+The bridge reuses a prompt cache identifier (`X-Conversation-ID`) per account, model, and DSH session across all catalog models in both CN and Global, avoiding a static model allowlist while keeping different models in the same session isolated. To disable this behavior, set either `WORKBUDDY_CACHE_AFFINITY=0` or the legacy `WORKBUDDY_HY4_CACHE_AFFINITY=0` (exact `'0'` on either variable disables reuse) before starting the host.
 
 On Windows, when an installed WorkBuddy 5.13.x desktop is detected, the CN variant sends requests with the official desktop identity and mints `X-Device-Token` through the Turing SDK bundled with that installation. If no token can be produced the request is not sent (HTTP 503) so the desktop session is not revoked; for diagnosis, setting `WORKBUDDY_CN_DEVICE_TOKEN=off` before starting the host temporarily skips the token stage (not recommended). See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for platform scope and details.
 

@@ -535,21 +535,42 @@ export function prepareChatRequest(source: string): { body: string; model?: stri
   }
 }
 
-/** Scope cache affinity to the account actually sending the request and the tested models (#47). */
+/**
+ * Whether per-session `X-Conversation-ID` reuse is enabled.
+ *
+ * Defaults to on for every catalog model so newly added models do not require
+ * hardcoded allowlist updates. Fail-closed across the new and legacy kill
+ * switches: setting either `WORKBUDDY_CACHE_AFFINITY` or
+ * `WORKBUDDY_HY4_CACHE_AFFINITY` to the exact string `'0'` disables reuse.
+ */
+export function cacheAffinityEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env['WORKBUDDY_CACHE_AFFINITY'] !== '0' && env['WORKBUDDY_HY4_CACHE_AFFINITY'] !== '0'
+}
+
+/**
+ * Scope prompt-cache conversation affinity to the sending account, region,
+ * model, and DSH session.
+ *
+ * Reuses a deterministic UUIDv4 `X-Conversation-ID` across turns within the
+ * same `(region, uid, enterpriseId, model, sessionId)` tuple rather than
+ * minting a fresh random UUID per request, while keeping different models,
+ * accounts, and sessions isolated.
+ */
 export function cacheConversationId(
   credential: WorkBuddyCredential,
   model: string | undefined,
   sessionId: string | string[] | undefined,
 ): string | undefined {
   if (
-    process.env['WORKBUDDY_HY4_CACHE_AFFINITY'] === '0' ||
+    !cacheAffinityEnabled() ||
+    typeof model !== 'string' ||
+    model.trim() === '' ||
     typeof sessionId !== 'string' ||
     sessionId.trim() === '' ||
     credential.uid === ''
   )
     return undefined
   const region = regionOf(credential.domain)
-  if (model !== 'hy4flash' && model !== 'hy4flash-free' && model !== 'hy4std') return undefined
   const scope = [region, credential.uid, credential.enterpriseId ?? '', model, sessionId]
   const bytes = createHash('sha256').update(JSON.stringify(scope)).digest()
   // Keep the existing conversation header's UUID layout. Only its lifetime changes.
