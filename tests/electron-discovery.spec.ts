@@ -826,6 +826,92 @@ describe('Windows discovery: resolution order and outcomes', () => {
     expect(spawned).toBe(preferred)
   })
 
+  it('falls back to the registered install when the default binary fails to run the key helper', async () => {
+    const stale = await executableAt('stale', 'WorkBuddy.exe')
+    const install = await registeredInstall('registered')
+    const calls: string[] = []
+    const provider = new WorkBuddyAtRestKeyProvider({
+      discovery: 'windows-workbuddy',
+      defaultElectronPath: stale,
+      windowsTools: { findInstallRoots: async () => [install.root] },
+      spawnHelper: async (path) => {
+        calls.push(path)
+        if (path === stale) throw new Error('the WorkBuddy key helper exited with code 1')
+        return PAYLOAD_TEXT
+      },
+    })
+    await expect(provider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(calls).toEqual([stale, install.electronPath])
+    expect(provider.helperPath()).toBe(install.electronPath)
+  })
+
+  it('falls back to the registered install when the default binary returns an unusable payload', async () => {
+    const stale = await executableAt('stale-output', 'WorkBuddy.exe')
+    const install = await registeredInstall('registered-output')
+    const calls: string[] = []
+    const provider = new WorkBuddyAtRestKeyProvider({
+      discovery: 'windows-workbuddy',
+      defaultElectronPath: stale,
+      windowsTools: { findInstallRoots: async () => [install.root] },
+      spawnHelper: async (path) => {
+        calls.push(path)
+        if (path === stale) return 'not a payload'
+        return PAYLOAD_TEXT
+      },
+    })
+    await expect(provider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(calls).toEqual([stale, install.electronPath])
+    expect(provider.helperPath()).toBe(install.electronPath)
+  })
+
+  it('keeps the original default-path error when registry fallback finds no other usable binary', async () => {
+    const stale = await executableAt('stale-only', 'WorkBuddy.exe')
+    const calls: string[] = []
+    const provider = new WorkBuddyAtRestKeyProvider({
+      discovery: 'windows-workbuddy',
+      defaultElectronPath: stale,
+      windowsTools: { findInstallRoots: async () => [dirname(stale)] },
+      spawnHelper: async (path) => {
+        calls.push(path)
+        throw new Error('the WorkBuddy key helper exited with code 1')
+      },
+    })
+    await expect(provider.protectorKeyFor([KEY_ID])).rejects.toThrow(/exited with code 1/)
+    expect(calls).toEqual([stale])
+  })
+
+  it('reuses the successful fallback binary on a later cache-miss lookup instead of retrying the stale default', async () => {
+    const stale = await executableAt('stale-cached', 'WorkBuddy.exe')
+    const install = await registeredInstall('registered-cached')
+    const otherSecret = Buffer.alloc(32, 22).toString('base64')
+    const otherPayload = JSON.stringify({ version: 1, atRestSecretKey: otherSecret })
+    const otherId = createHash('sha256')
+      .update(deriveProtectorKey(otherSecret))
+      .digest('hex')
+      .slice(0, 16)
+    const calls: string[] = []
+    let registeredCalls = 0
+    const provider = new WorkBuddyAtRestKeyProvider({
+      discovery: 'windows-workbuddy',
+      defaultElectronPath: stale,
+      windowsTools: { findInstallRoots: async () => [install.root] },
+      spawnHelper: async (path) => {
+        calls.push(path)
+        if (path === stale) throw new Error('the WorkBuddy key helper exited with code 1')
+        registeredCalls += 1
+        return registeredCalls === 1 ? PAYLOAD_TEXT : otherPayload
+      },
+    })
+    await expect(provider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    // A rotated key id triggers a fresh resolve; the working fallback runs directly.
+    await expect(provider.protectorKeyFor([otherId])).resolves.toEqual(
+      deriveProtectorKey(otherSecret),
+    )
+    expect(calls[0]).toBe(stale)
+    expect(calls[1]).toBe(install.electronPath)
+    expect(calls[2]).toBe(install.electronPath)
+  })
+
   it('classifies two registered installs as ambiguous rather than picking one', async () => {
     const first = await registeredInstall('one')
     const second = await registeredInstall('two')

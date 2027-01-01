@@ -1125,8 +1125,17 @@ export class WorkBuddyAtRestKeyProvider {
           ` set ${WORKBUDDY_ELECTRON_BIN_ENV} to the app's Electron binary`,
       )
     }
+    // A previously discovered path is re-checked rather than trusted: the app
+    // may have been moved or removed since, and a stale path must not win.
+    // Checked ahead of the default path so a registry fallback that beat a
+    // broken leftover default is not discarded on the next lookup.
+    if (this.discoveredPath !== undefined) {
+      if (isExecutable(this.discoveredPath)) return this.discoveredPath
+      this.discoveredPath = undefined
+    }
     // The default path is the ordinary case and costs one stat; discovery is
-    // reserved for the installations the default misses.
+    // reserved for the installations the default misses (or when the default
+    // fails to run the key helper — see spawnPayload).
     if (this.defaultPath !== undefined && isExecutable(this.defaultPath)) {
       // An install at the documented location can still be staged (5.12+),
       // where that path is the launcher and the runtime sits under `versions/`.
@@ -1135,12 +1144,6 @@ export class WorkBuddyAtRestKeyProvider {
           ? stagedWindowsRuntime(dirname(this.defaultPath), this.product)
           : undefined
       return staged ?? this.defaultPath
-    }
-    // A previously discovered path is re-checked rather than trusted: the app
-    // may have been moved or removed since, and a stale path must not win.
-    if (this.discoveredPath !== undefined) {
-      if (isExecutable(this.discoveredPath)) return this.discoveredPath
-      this.discoveredPath = undefined
     }
     const found =
       this.discovery === 'windows-workbuddy'
@@ -1335,12 +1338,7 @@ export class WorkBuddyAtRestKeyProvider {
           stagedWindowsRuntime(root, this.product) ??
           join(root, WINDOWS_ELECTRON_FILENAME[this.product])
         if (!isExecutable(electronPath)) continue
-        let identity: string
-        try {
-          identity = realpathSync(electronPath)
-        } catch {
-          identity = electronPath
-        }
+        const identity = binaryIdentity(electronPath)
         seen.set(identity, electronPath)
       }
       if (seen.size > 1) {
@@ -1366,7 +1364,48 @@ export class WorkBuddyAtRestKeyProvider {
   }
 
   private async spawnPayload(): Promise<string> {
-    return await this.spawnHelper(await this.resolveElectronPath())
+    const primary = await this.resolveElectronPath()
+    const canFallbackToRegistry =
+      this.explicitPath === undefined &&
+      this.discovery === 'windows-workbuddy' &&
+      this.discoveredPath === undefined &&
+      (process.platform === 'win32' || this.windowsToolsAreInjected)
+    if (!canFallbackToRegistry) return await this.spawnHelper(primary)
+    let primaryError: unknown
+    let primaryText: string | undefined
+    try {
+      primaryText = await this.spawnHelper(primary)
+      if (parseAtRestPayload(primaryText) !== undefined) return primaryText
+    } catch (error: unknown) {
+      primaryError = error
+    }
+    // A leftover pre-5.x install at %LOCALAPPDATA%\Programs\WorkBuddy can shadow
+    // a newer registry-tracked install on another drive (and fail with a missing
+    // workbuddyStorage binding or unusable output). Fall back to registry
+    // discovery before failing, without masking the original default-path error.
+    let fallback: string
+    try {
+      fallback = await this.discoverWindowsApp()
+    } catch {
+      if (primaryError !== undefined) throw primaryError
+      return primaryText ?? ''
+    }
+    if (binaryIdentity(fallback) === binaryIdentity(primary)) {
+      if (primaryError !== undefined) throw primaryError
+      return primaryText ?? ''
+    }
+    try {
+      const text = await this.spawnHelper(fallback)
+      if (parseAtRestPayload(text) === undefined) {
+        if (primaryError !== undefined) throw primaryError
+        return primaryText ?? ''
+      }
+      this.discoveredPath = fallback
+      return text
+    } catch {
+      if (primaryError !== undefined) throw primaryError
+      return primaryText ?? ''
+    }
   }
 
   private async spawnAt(electronPath: string): Promise<string> {
@@ -1412,6 +1451,15 @@ export class WorkBuddyAtRestKeyProvider {
         },
       )
     })
+  }
+}
+
+/** Canonical identity for deduplicating executable paths across aliases. */
+function binaryIdentity(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
   }
 }
 
