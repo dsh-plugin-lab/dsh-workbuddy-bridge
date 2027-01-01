@@ -10,16 +10,19 @@
  *
  * The token is produced by the native SDK (`native/turing-sdk`) of the
  * installed WorkBuddy desktop. It is loaded in a short-lived child process
- * (`workbuddy-turing-worker.cjs`, emitted next to the bundles by tsdown) so a
- * native crash or a hung promise cannot take the DSH host down. The token is
- * an opaque ~1 KB–30 KB string: it stays in memory, is never logged, never
- * written to disk, and never appears in an error message.
+ * (`workbuddy-turing-worker.cjs`, emitted next to the bundles by tsdown) run
+ * by the installed app's own Electron binary (`WorkBuddy-app.exe` with
+ * `ELECTRON_RUN_AS_NODE=1`) so a native crash or a hung promise cannot take
+ * the DSH host down and `TuringShieldSDK.dll` attests the official
+ * Tencent-signed executable rather than Node.js. The token is an opaque
+ * ~1 KB–30 KB string: it stays in memory, is never logged, never written to
+ * disk, and never appears in an error message.
  *
  * @module dsh-workbuddy-bridge/cn-device-identity
  */
 
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { workBuddyWindowsDiscoveryTools } from '../credential/at-rest.ts'
@@ -55,9 +58,10 @@ export interface CnDesktopIdentity {
   platform: 'windows'
 }
 
-/** Internal install facts; `sdkDir`/`channelId` never leave this module. */
+/** Internal install facts; `sdkDir`/`runtimeExe`/`channelId` never leave this module. */
 interface CnInstallIdentity extends CnDesktopIdentity {
   sdkDir: string
+  runtimeExe?: string
   channelId: number
 }
 
@@ -128,17 +132,56 @@ interface CnStagedInstall {
   dir: string
   version: string
   sdkDir: string
+  runtimeExe?: string
 }
 
 /**
- * Pick the newest staged install that actually has the Turing SDK.
+ * Staged Electron runtime executable inside a Windows version directory.
  *
- * The Windows layout is `<root>\versions\<version>\resources\app.asar.unpacked\...`;
- * an install without `native/turing-sdk/index.cjs` is skipped rather than
- * guessed at.
+ * `TuringShieldSDK.dll` inspects the host executable via `WinVerifyTrust`,
+ * `CryptQueryObject`, `GetModuleFileNameW`, and `GetFileVersionInfoW`, and
+ * embeds that attestation in `X-Device-Token`. Spawning the worker with
+ * `node.exe` (OpenJS-signed) or an unsigned host yields a shorter token that
+ * triggers asynchronous session revocation (401 / 12153) seconds after chat.
+ *
+ * Matches the staged layout documented in `docs/COMPATIBILITY.md`: only the
+ * versioned `WorkBuddy-app.exe` regular file is accepted (never a directory,
+ * never the root launcher `WorkBuddy.exe`).
+ */
+function resolveTuringHostExe(installDir: string): string | undefined {
+  const candidate = join(installDir, 'WorkBuddy-app.exe')
+  try {
+    return statSync(candidate).isFile() ? candidate : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Pick the newest staged install that carries the Turing SDK, preferring a
+ * complete install that also has a regular-file `WorkBuddy-app.exe` and valid
+ * `cli/product.json` (`channelId`).
+ *
+ * If an install with the Turing SDK exists on Windows but lacks
+ * `WorkBuddy-app.exe` (for example during an incomplete update) and no other
+ * complete install is available, it is still returned with
+ * `runtimeExe: undefined` so callers enter the `device_token` fail-closed path
+ * instead of silently falling back to the tokenless legacy wire.
  */
 export function discoverCnStagedInstall(roots: readonly string[]): CnStagedInstall | undefined {
-  let best: (CnStagedInstall & { segments: number[] }) | undefined
+  interface Candidate extends CnStagedInstall {
+    segments: number[]
+    hasChannelId: boolean
+  }
+  const better = (next: Candidate, current: Candidate | undefined): boolean => {
+    if (current === undefined) return true
+    const nextComplete = next.hasChannelId && next.runtimeExe !== undefined
+    const currentComplete = current.hasChannelId && current.runtimeExe !== undefined
+    if (nextComplete !== currentComplete) return nextComplete
+    if (next.hasChannelId !== current.hasChannelId) return next.hasChannelId
+    return compareSegments(next.segments, current.segments) > 0
+  }
+  let best: Candidate | undefined
   for (const root of roots) {
     let names: string[]
     try {
@@ -152,14 +195,47 @@ export function discoverCnStagedInstall(roots: readonly string[]): CnStagedInsta
       const dir = join(root, 'versions', name)
       const sdkDir = join(dir, 'resources', 'app.asar.unpacked', 'native', 'turing-sdk')
       if (!existsSync(join(sdkDir, 'index.cjs'))) continue
-      if (best === undefined || compareSegments(segments, best.segments) > 0) {
-        best = { root, dir, version: name, segments, sdkDir }
+      const runtimeExe = resolveTuringHostExe(dir)
+      const hasChannelId = readInstallChannelId(dir) !== undefined
+      const candidate: Candidate = {
+        root,
+        dir,
+        version: name,
+        segments,
+        sdkDir,
+        ...(runtimeExe === undefined ? {} : { runtimeExe }),
+        hasChannelId,
       }
+      if (better(candidate, best)) best = candidate
     }
   }
   return best === undefined
     ? undefined
-    : { root: best.root, dir: best.dir, version: best.version, sdkDir: best.sdkDir }
+    : {
+        root: best.root,
+        dir: best.dir,
+        version: best.version,
+        sdkDir: best.sdkDir,
+        ...(best.runtimeExe === undefined ? {} : { runtimeExe: best.runtimeExe }),
+      }
+}
+
+function readInstallChannelId(installDir: string): number | undefined {
+  const product = readJsonFile(
+    join(installDir, 'resources', 'app.asar.unpacked', 'cli', 'product.json'),
+  )
+  const config = product?.['config']
+  const turing =
+    typeof config === 'object' && config !== null && !Array.isArray(config)
+      ? (config as Record<string, unknown>)['turingSdk']
+      : undefined
+  const rawChannelId =
+    typeof turing === 'object' && turing !== null && !Array.isArray(turing)
+      ? (turing as Record<string, unknown>)['channelId']
+      : undefined
+  return typeof rawChannelId === 'number' && Number.isInteger(rawChannelId) && rawChannelId > 0
+    ? rawChannelId
+    : undefined
 }
 
 /** Read the bundled CLI/product metadata from one staged install. */
@@ -175,19 +251,7 @@ function readInstallIdentity(install: CnStagedInstall): CnInstallIdentity | unde
     typeof product?.['applicationName'] === 'string' && product['applicationName'] !== ''
       ? product['applicationName']
       : productName
-  const config = product?.['config']
-  const turing =
-    typeof config === 'object' && config !== null && !Array.isArray(config)
-      ? (config as Record<string, unknown>)['turingSdk']
-      : undefined
-  const rawChannelId =
-    typeof turing === 'object' && turing !== null && !Array.isArray(turing)
-      ? (turing as Record<string, unknown>)['channelId']
-      : undefined
-  const channelId =
-    typeof rawChannelId === 'number' && Number.isInteger(rawChannelId) && rawChannelId > 0
-      ? rawChannelId
-      : undefined
+  const channelId = readInstallChannelId(install.dir)
   if (channelId === undefined) return undefined
   return {
     clientVersion: install.version,
@@ -195,6 +259,7 @@ function readInstallIdentity(install: CnStagedInstall): CnInstallIdentity | unde
     product: applicationName,
     platform: 'windows',
     sdkDir: install.sdkDir,
+    ...(install.runtimeExe === undefined ? {} : { runtimeExe: install.runtimeExe }),
     channelId,
   }
 }
@@ -252,6 +317,7 @@ async function discoverCnDesktopIdentity(
   ].join('|')
   if (
     installCache !== undefined &&
+    installCache.runtimeExe !== undefined &&
     installCacheKey === cacheKey &&
     input.registryRoots === undefined &&
     Date.now() - installCachedAt < INSTALL_CACHE_MS
@@ -284,9 +350,16 @@ async function discoverCnDesktopIdentity(
     return undefined
   }
   const identity = readInstallIdentity(install)
-  if (identity === undefined) return undefined
+  if (identity === undefined) {
+    installCache = undefined
+    installCachedAt = 0
+    installCacheKey = ''
+    return undefined
+  }
   installCache = identity
-  installCachedAt = Date.now()
+  // Do not TTL-pin an incomplete install whose WorkBuddy-app.exe is missing,
+  // so repairing or finishing a desktop update recovers without a host restart.
+  installCachedAt = identity.runtimeExe === undefined ? 0 : Date.now()
   installCacheKey = cacheKey
   return {
     clientVersion: identity.clientVersion,
@@ -339,10 +412,21 @@ function errorText(error: unknown): string {
 /** Test seam: replace the SDK lookup with an in-process function. */
 let tokenSourceOverride: (() => Promise<string | undefined>) | undefined
 
-export function setCnDeviceTokenSourceForTests(
-  source: (() => Promise<string | undefined>) | undefined,
-): void {
-  tokenSourceOverride = typeof source === 'function' ? source : undefined
+/** Test seam: intercept the worker child-process launch without spawning Electron. */
+export type CnWorkerExec = (
+  file: string,
+  args: readonly string[],
+  options: {
+    env: NodeJS.ProcessEnv
+    timeout: number
+    maxBuffer: number
+    windowsHide: boolean
+  },
+) => Promise<string>
+
+let workerExecOverride: CnWorkerExec | undefined
+
+function resetTokenState(): void {
   tokenState.token = undefined
   tokenState.fetchedAt = 0
   tokenState.inflight = undefined
@@ -351,64 +435,94 @@ export function setCnDeviceTokenSourceForTests(
   tokenState.nextAttemptAt = 0
 }
 
-function fetchTokenViaWorker(): Promise<string> {
+export function setCnDeviceTokenSourceForTests(
+  source: (() => Promise<string | undefined>) | undefined,
+): void {
+  tokenSourceOverride = typeof source === 'function' ? source : undefined
+  resetTokenState()
+}
+
+export function setCnWorkerExecForTests(runner: CnWorkerExec | undefined): void {
+  workerExecOverride = typeof runner === 'function' ? runner : undefined
+  resetTokenState()
+}
+
+function defaultWorkerExec(
+  file: string,
+  args: readonly string[],
+  options: {
+    env: NodeJS.ProcessEnv
+    timeout: number
+    maxBuffer: number
+    windowsHide: boolean
+  },
+): Promise<string> {
   return new Promise((resolve, reject) => {
-    const info = installCache
-    if (info === undefined) {
-      reject(new Error('WorkBuddy CN install with turing-sdk not found'))
-      return
-    }
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      WORKBUDDY_TURING_SDK_DIR: info.sdkDir,
-      WORKBUDDY_TURING_CHANNEL_ID: String(info.channelId),
-      WORKBUDDY_TURING_PRODUCT_NAME: info.product,
-      WORKBUDDY_TURING_PRODUCT_VERSION: info.clientVersion,
-      WORKBUDDY_TURING_TIMEOUT_MS: String(WORKER_SDK_TIMEOUT_MS),
-    }
-    execFile(
-      process.execPath,
-      [workerPath()],
-      { env, timeout: WORKER_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
-      (error, stdout) => {
-        if (error !== null && error !== undefined) {
-          const code =
-            error.killed === true
-              ? 'timeout'
-              : String((error as NodeJS.ErrnoException).code ?? 'worker-error')
-          reject(new Error(`Turing SDK worker failed (${code})`))
-          return
-        }
-        let parsed: unknown
-        try {
-          parsed = JSON.parse(String(stdout).trim())
-        } catch {
-          reject(new Error('Turing SDK worker returned invalid JSON'))
-          return
-        }
-        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-          reject(new Error('Turing SDK worker returned an unexpected payload'))
-          return
-        }
-        const record = parsed as Record<string, unknown>
-        if (
-          record['ok'] !== true ||
-          typeof record['token'] !== 'string' ||
-          record['token'].trim() === ''
-        ) {
-          const reason = typeof record['reason'] === 'string' ? record['reason'] : 'unknown'
-          reject(new Error(`Turing SDK unavailable (${reason})`))
-          return
-        }
-        resolve(record['token'].trim())
-      },
-    )
+    execFile(file, [...args], options, (error, stdout) => {
+      if (error !== null && error !== undefined) {
+        const code =
+          error.killed === true
+            ? 'timeout'
+            : String((error as NodeJS.ErrnoException).code ?? 'worker-error')
+        reject(new Error(`Turing SDK worker failed (${code})`))
+        return
+      }
+      resolve(String(stdout))
+    })
   })
+}
+
+async function fetchTokenViaWorker(): Promise<string> {
+  const info = installCache
+  if (info === undefined) {
+    throw new Error('WorkBuddy CN install with turing-sdk not found')
+  }
+  if (info.runtimeExe === undefined || info.runtimeExe === '') {
+    throw new Error('WorkBuddy CN runtime executable (WorkBuddy-app.exe) not found')
+  }
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: '1',
+    WORKBUDDY_TURING_SDK_DIR: info.sdkDir,
+    WORKBUDDY_TURING_CHANNEL_ID: String(info.channelId),
+    WORKBUDDY_TURING_PRODUCT_NAME: info.product,
+    WORKBUDDY_TURING_PRODUCT_VERSION: info.clientVersion,
+    WORKBUDDY_TURING_TIMEOUT_MS: String(WORKER_SDK_TIMEOUT_MS),
+  }
+  const runner = workerExecOverride ?? defaultWorkerExec
+  const stdout = await runner(info.runtimeExe, [workerPath()], {
+    env,
+    timeout: WORKER_TIMEOUT_MS,
+    maxBuffer: 4 * 1024 * 1024,
+    windowsHide: true,
+  })
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stdout.trim())
+  } catch {
+    throw new Error('Turing SDK worker returned invalid JSON')
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Turing SDK worker returned an unexpected payload')
+  }
+  const record = parsed as Record<string, unknown>
+  if (
+    record['ok'] !== true ||
+    typeof record['token'] !== 'string' ||
+    record['token'].trim() === ''
+  ) {
+    const reason = typeof record['reason'] === 'string' ? record['reason'] : 'unknown'
+    throw new Error(`Turing SDK unavailable (${reason})`)
+  }
+  return record['token'].trim()
 }
 
 async function refreshToken(): Promise<string> {
   try {
-    if (tokenSourceOverride === undefined && installCache === undefined) {
+    if (
+      tokenSourceOverride === undefined &&
+      (installCache === undefined || installCache.runtimeExe === undefined)
+    ) {
       await resolveCnDesktopIdentity()
     }
     const token =

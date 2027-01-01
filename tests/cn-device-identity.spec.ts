@@ -34,6 +34,7 @@ import {
   resetCnDeviceDiscoveryForTests,
   resolveCnDesktopIdentity,
   setCnDeviceTokenSourceForTests,
+  setCnWorkerExecForTests,
   warmUpCnDeviceToken,
   type CnDesktopIdentity,
 } from '../src/protocol/cn-device-identity.ts'
@@ -101,6 +102,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   setCnDeviceTokenSourceForTests(undefined)
+  setCnWorkerExecForTests(undefined)
   resetCnDeviceDiscoveryForTests()
 })
 
@@ -131,16 +133,27 @@ describe('cnInstallRoots', () => {
 })
 
 describe('discoverCnStagedInstall', () => {
-  /** Build `<root>\versions\<v>\resources\app.asar.unpacked\{native\turing-sdk\index.cjs,cli\*.json}`. */
+  /** Build `<root>\versions\<v>\{WorkBuddy-app.exe,resources\app.asar.unpacked\{native\turing-sdk\index.cjs,cli\*.json}}`. */
   async function fixture(
     root: string,
     version: string,
-    options: { sdk?: boolean; product?: unknown; pkg?: unknown } = {},
+    options: {
+      sdk?: boolean
+      exe?: boolean | 'dir' | string
+      product?: unknown
+      pkg?: unknown
+    } = {},
   ): Promise<string> {
     const dir = join(root, 'versions', version)
     const unpacked = join(dir, 'resources', 'app.asar.unpacked')
     await mkdir(join(unpacked, 'cli'), { recursive: true })
     await mkdir(join(unpacked, 'native', 'turing-sdk'), { recursive: true })
+    if (options.exe === 'dir') {
+      await mkdir(join(dir, 'WorkBuddy-app.exe'), { recursive: true })
+    } else if (options.exe !== false) {
+      const exeName = typeof options.exe === 'string' ? options.exe : 'WorkBuddy-app.exe'
+      await writeFile(join(dir, exeName), '', 'utf8')
+    }
     if (options.sdk !== false) {
       await writeFile(
         join(unpacked, 'native', 'turing-sdk', 'index.cjs'),
@@ -167,20 +180,39 @@ describe('discoverCnStagedInstall', () => {
     return dir
   }
 
-  it('picks the newest staged install that actually carries the Turing SDK', async () => {
+  it('picks the newest complete staged install over incomplete higher versions', async () => {
     const root = await tempDir('wb-cn-install-')
     try {
       await fixture(root, '5.13.1')
       await fixture(root, '5.13.2')
-      // A newer launcher-only directory without the SDK must not win.
+      // Higher versions missing the SDK, missing WorkBuddy-app.exe, having a
+      // directory named WorkBuddy-app.exe, carrying only WorkBuddy.exe, or
+      // missing turingSdk.channelId must not shadow a complete 5.13.2 install.
       await fixture(root, '5.14.0', { sdk: false })
+      await fixture(root, '5.14.1', { exe: false })
+      await fixture(root, '5.14.2', { exe: 'dir' })
+      await fixture(root, '5.14.3', { exe: 'WorkBuddy.exe' })
+      await fixture(root, '5.14.4', { product: { productName: 'WorkBuddy' } })
       await mkdir(join(root, 'versions', '.5.15.0.stub'), { recursive: true })
       const found = discoverCnStagedInstall([root])
       expect(found?.version).toBe('5.13.2')
       expect(found?.dir).toBe(join(root, 'versions', '5.13.2'))
+      expect(found?.runtimeExe).toBe(join(root, 'versions', '5.13.2', 'WorkBuddy-app.exe'))
       expect(found?.sdkDir).toBe(
         join(root, 'versions', '5.13.2', 'resources', 'app.asar.unpacked', 'native', 'turing-sdk'),
       )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('still reports a staged install without WorkBuddy-app.exe so callers fail closed instead of falling back to legacy', async () => {
+    const root = await tempDir('wb-cn-install-missing-exe-')
+    try {
+      await fixture(root, '5.13.2', { exe: false })
+      const found = discoverCnStagedInstall([root])
+      expect(found?.version).toBe('5.13.2')
+      expect(found?.runtimeExe).toBeUndefined()
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -649,6 +681,182 @@ describe('CN catalog/billing with a 5.13.x desktop', () => {
 })
 
 describe('fetchTokenViaWorker', () => {
+  async function buildStagedFixture(
+    root: string,
+    version: string,
+    withRuntimeExe = true,
+  ): Promise<{ versionDir: string; sdkDir: string; runtimeExe: string }> {
+    const versionDir = join(root, 'versions', version)
+    const unpacked = join(versionDir, 'resources', 'app.asar.unpacked')
+    const sdkDir = join(unpacked, 'native', 'turing-sdk')
+    const runtimeExe = join(versionDir, 'WorkBuddy-app.exe')
+    await mkdir(join(unpacked, 'cli'), { recursive: true })
+    await mkdir(sdkDir, { recursive: true })
+    if (withRuntimeExe) await writeFile(runtimeExe, '', 'utf8')
+    await writeFile(join(sdkDir, 'index.cjs'), 'module.exports = {}', 'utf8')
+    await writeFile(
+      join(unpacked, 'cli', 'product.json'),
+      JSON.stringify({
+        productName: 'WorkBuddy',
+        applicationName: 'WorkBuddy',
+        config: { turingSdk: { channelId: 109144 } },
+      }),
+      'utf8',
+    )
+    await writeFile(
+      join(unpacked, 'cli', 'package.json'),
+      JSON.stringify({ version: '2.185.0' }),
+      'utf8',
+    )
+    return { versionDir, sdkDir, runtimeExe }
+  }
+
+  it('spawns the installed WorkBuddy-app.exe with ELECTRON_RUN_AS_NODE=1 instead of process.execPath', async () => {
+    const root = await tempDir('wb-cn-worker-host-')
+    try {
+      const { sdkDir, runtimeExe } = await buildStagedFixture(root, '5.13.2', true)
+      resetCnDeviceDiscoveryForTests()
+      const identity = await resolveCnDesktopIdentity({
+        platform: 'win32',
+        env: { WORKBUDDY_APP_ROOT: root },
+      })
+      expect(identity).toEqual({
+        clientVersion: '5.13.2',
+        cliVersion: '2.185.0',
+        product: 'WorkBuddy',
+        platform: 'windows',
+      })
+
+      const execSpy = vi.fn(async () => JSON.stringify({ ok: true, token: 'v3:signed-host-token' }))
+      setCnWorkerExecForTests(execSpy)
+
+      const token = await getCnDeviceToken(500)
+      expect(token).toBe('v3:signed-host-token')
+      expect(execSpy).toHaveBeenCalledTimes(1)
+      const [file, args, options] = execSpy.mock.calls[0] as unknown as [
+        string,
+        readonly string[],
+        { env: NodeJS.ProcessEnv; windowsHide: boolean },
+      ]
+      expect(file).toBe(runtimeExe)
+      expect(file).not.toBe(process.execPath)
+      expect(args[0]).toMatch(/workbuddy-turing-worker\.cjs$/)
+      expect(options.windowsHide).toBe(true)
+      expect(options.env['ELECTRON_RUN_AS_NODE']).toBe('1')
+      expect(options.env['WORKBUDDY_TURING_SDK_DIR']).toBe(sdkDir)
+      expect(options.env['WORKBUDDY_TURING_CHANNEL_ID']).toBe('109144')
+      expect(options.env['WORKBUDDY_TURING_PRODUCT_NAME']).toBe('WorkBuddy')
+      expect(options.env['WORKBUDDY_TURING_PRODUCT_VERSION']).toBe('5.13.2')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed on chat, probe, and refresh (zero fetch calls) when WorkBuddy-app.exe is missing and recovers once restored', async () => {
+    const root = await tempDir('wb-cn-missing-exe-gate-')
+    try {
+      const { runtimeExe } = await buildStagedFixture(root, '5.13.2', false)
+      vi.stubEnv('WORKBUDDY_APP_ROOT', root)
+      resetCnDeviceDiscoveryForTests()
+      const execSpy = vi.fn(async () => JSON.stringify({ ok: true, token: 'v3:recovered-token' }))
+      setCnWorkerExecForTests(execSpy)
+
+      const wire = captureFetch()
+      const client = new WorkBuddyUpstreamClient({
+        resolveChatIdentity: (region) =>
+          resolveChatIdentity(region, {
+            resolveDesktop: () =>
+              resolveCnDesktopIdentity({ platform: 'win32', env: { WORKBUDDY_APP_ROOT: root } }),
+            cnSavedPath: join(root, 'cn.json'),
+          }),
+      })
+
+      const chat = await client.chatStream(CN, JSON.stringify({ model: 'm', messages: [] }))
+      expect(chat.ok).toBe(false)
+      if (!chat.ok) {
+        expect(chat.kind).toBe('device_token')
+        expect(chat.status).toBe(0)
+        expect(chat.message).toContain('WorkBuddy-app.exe')
+      }
+
+      const probe = await client.probeEffort(CN, 'm', 'low', new AbortController().signal)
+      expect(probe.status).toBe(0)
+      expect(probe.streamed).toBe(false)
+      expect(probe.detail).toContain('WorkBuddy-app.exe')
+
+      await expect(client.refreshToken(CN)).rejects.toThrow(/WorkBuddy-app\.exe/)
+      expect(wire.fetchMock).not.toHaveBeenCalled()
+      expect(execSpy).not.toHaveBeenCalled()
+
+      // Restoring WorkBuddy-app.exe recovers automatically once the failure
+      // backoff expires, without clearing the worker runner or restarting.
+      await writeFile(runtimeExe, '', 'utf8')
+      const restored = await resolveCnDesktopIdentity({
+        platform: 'win32',
+        env: { WORKBUDDY_APP_ROOT: root },
+      })
+      expect(restored?.clientVersion).toBe('5.13.2')
+      // Still inside the 30 s backoff window: no worker call yet.
+      expect(await getCnDeviceToken(500)).toBeUndefined()
+      expect(execSpy).not.toHaveBeenCalled()
+      const realNow = Date.now
+      try {
+        vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 31 * 1000)
+        expect(await getCnDeviceToken(500)).toBe('v3:recovered-token')
+        expect(execSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.restoreAllMocks()
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('reports worker failures cleanly across rejections, malformed payloads, empty tokens, and ok:false', async () => {
+    const root = await tempDir('wb-cn-worker-fail-')
+    try {
+      await buildStagedFixture(root, '5.13.2', true)
+      resetCnDeviceDiscoveryForTests()
+      const identity = await resolveCnDesktopIdentity({
+        platform: 'win32',
+        env: { WORKBUDDY_APP_ROOT: root },
+      })
+      expect(identity).toBeDefined()
+
+      setCnWorkerExecForTests(async () => {
+        throw new Error('Turing SDK worker failed (2)')
+      })
+      expect(await getCnDeviceToken(200)).toBeUndefined()
+      expect(cnDeviceTokenSnapshot().lastError).toContain('worker failed (2)')
+
+      setCnWorkerExecForTests(async () => {
+        throw new Error('Turing SDK worker failed (timeout)')
+      })
+      expect(await getCnDeviceToken(200)).toBeUndefined()
+      expect(cnDeviceTokenSnapshot().lastError).toContain('timeout')
+
+      setCnWorkerExecForTests(async () => 'not-json')
+      expect(await getCnDeviceToken(200)).toBeUndefined()
+      expect(cnDeviceTokenSnapshot().lastError).toContain('invalid JSON')
+
+      for (const bad of ['null', '[]']) {
+        setCnWorkerExecForTests(async () => bad)
+        expect(await getCnDeviceToken(200)).toBeUndefined()
+        expect(cnDeviceTokenSnapshot().lastError).toContain('unexpected payload')
+      }
+
+      setCnWorkerExecForTests(async () => JSON.stringify({ ok: true, token: '   ' }))
+      expect(await getCnDeviceToken(200)).toBeUndefined()
+      expect(cnDeviceTokenSnapshot().lastError).toContain('unavailable')
+
+      setCnWorkerExecForTests(async () => JSON.stringify({ ok: false, reason: 'load-failed' }))
+      expect(await getCnDeviceToken(200)).toBeUndefined()
+      expect(cnDeviceTokenSnapshot().lastError).toContain('load-failed')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('reports a failure without throwing when no installed desktop was discovered', async () => {
     // No installCache populated and no fixture root: the real discovery runs on
     // Windows, so point it at a temp root with no install to keep this hermetic.

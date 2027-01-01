@@ -273,13 +273,14 @@ macOS CN 与 Linux/WSL 维持旧 wire；只有 `client-identity.ts` 在 Windows 
 - **发现**（`src/protocol/cn-device-identity.ts`）：只在 `win32` 生效，且只在 `resolveChatIdentity`
   的无注入生产路径里跑；顺序为 `WORKBUDDY_APP_ROOT`（独占覆盖）→ 标准安装目录 → 卸载注册表
   （复用 `at-rest.ts` 的 `workBuddyWindowsDiscoveryTools()`，因为安装器可以落在非系统盘）。
-  `versions\` 下选**数值最新且实际带 `native\turing-sdk\index.cjs`** 的目录；读 `cli\package.json`
-  的 CLI 版本与 `cli\product.json` 的 `applicationName` / `turingSdk.channelId`。找不到就返回
+  `versions\` 下优先选**数值最新且同时带 `native\turing-sdk\index.cjs`、有效 `channelId` 与普通文件 `WorkBuddy-app.exe`** 的目录（若仅存在缺 `WorkBuddy-app.exe` 的残缺 5.13.x 目录，仍识别为桌面身份并进入失败关闭，不回退到无令牌旧行为，且不缓存缺失运行时的状态以便修复后自愈）；读 `cli\package.json`
+  的 CLI 版本与 `cli\product.json` 的 `applicationName` / `turingSdk.channelId`。找不到安装才返回
   `undefined`，路由回旧行为 —— 因此非 Windows runner、没装桌面端的机器上旧 wire 逐字节不变。
 - **令牌**：`X-Device-Token` 是 1–30 KB 量级的不透明串，只在内存缓存：单飞并发、软 TTL 4 分钟、
   失败从 30 秒起指数退避到 5 分钟且保留旧令牌；不进磁盘、不进日志、不进错误文案。原生 SDK 在短命子进程
   `workbuddy-turing-worker.cjs`（`tsdown.config.ts` 的 `copy` 把它放到 `lib/` 旁，运行时由
-  `import.meta.url` 解析）里加载，模块异常、挂起或崩掉都不会拖垮宿主。`src/index.ts` 在创建 CN 运行时
+  `import.meta.url` 解析）里加载，且通过所选版本目录内的 `WorkBuddy-app.exe`（`ELECTRON_RUN_AS_NODE=1`）
+  启动而非 `process.execPath`（避免 `TuringShieldSDK.dll` 采样到 Node.js 宿主后触发服务端异步吊销，issue #67），模块异常、挂起或崩掉都不会拖垮宿主。`src/index.ts` 在创建 CN 运行时
   时后台预热（`warmUpCnDeviceToken()`，只在实际发现到安装时启动 SDK）。
 - **失败关闭**：CN chat / probe / refresh 在拿不到令牌时**不调用 `fetch`**。chat 返回
   `{ok:false, status:0, kind:'device_token'}`；probe 返回 `{status:0, streamed:false}`；refresh

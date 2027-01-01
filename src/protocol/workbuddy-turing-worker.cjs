@@ -1,8 +1,9 @@
 /**
  * Fetch one WorkBuddy CN device token from the installed WorkBuddy app's
- * Turing Shield native SDK, in a short-lived child process.
+ * Turing Shield native SDK, in a short-lived child process hosted by the
+ * installed app's signed Electron binary (`WorkBuddy-app.exe`).
  *
- *   node workbuddy-turing-worker.cjs
+ *   ELECTRON_RUN_AS_NODE=1 WorkBuddy-app.exe workbuddy-turing-worker.cjs
  *
  * Environment (set by cn-device-identity.ts):
  *   WORKBUDDY_TURING_SDK_DIR         directory containing index.cjs of the SDK
