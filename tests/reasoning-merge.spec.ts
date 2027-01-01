@@ -28,7 +28,12 @@ const CONTEXTS: Context[] = []
 
 afterEach(async () => {
   for (const ctx of CONTEXTS.splice(0)) await ctx.fiber.dispose()
-  for (const path of CLEANUP.splice(0)) await rm(path, { recursive: true, force: true })
+  for (const path of CLEANUP.splice(0)) {
+    // The plugin's heartbeat write/clear are fire-and-forget in index.ts, so a
+    // pending write can land between dispose and this rm. Retry the transient
+    // ENOTEMPTY/EPERM instead of failing the test on a Windows file race.
+    await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
